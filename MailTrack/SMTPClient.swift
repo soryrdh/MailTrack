@@ -8,19 +8,19 @@ final class SMTPSession {
     private let connectTimeout: TimeInterval
     private var sock: LineSocket?
 
-    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 30) {
+    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 60) {
         self.host = host
         self.port = port
         self.startTLS = startTLS
         self.connectTimeout = timeout
     }
 
-    private func reply(expected: [Int], _ what: String) throws -> String {
+    private func reply(expected: [Int], _ what: String, timeout: TimeInterval = 60) throws -> String {
         guard let s = sock else { throw MailError.connection("Not connected.") }
         var lines: [String] = []
         var code = 0
         while true {
-            let line = try s.readLine()
+            let line = try s.readLine(timeout: timeout)
             lines.append(line)
             if line.count >= 3, let c = Int(line.prefix(3)) { code = c }
             if line.count >= 4 {
@@ -99,7 +99,7 @@ final class SMTPSession {
         }
         out += ".\r\n"
         try s.write(out)
-        _ = try reply(expected: [250], "message")
+        _ = try reply(expected: [250], "message", timeout: 180)
     }
 
     func close() {
@@ -123,13 +123,42 @@ enum SMTP {
             trackerBase: account.trackerURL,
             attachments: attachments
         )
-        let s = SMTPSession(host: account.smtpHost, port: account.smtpPort, startTLS: account.smtpStartTLS)
-        try s.connect()
+        let s = try connectWithRetry(account: account, password: password)
         defer { s.close() }
-        let caps = try s.hello(helo: heloName(account))
-        try s.login(user: account.email, password: password, caps: caps)
         try s.send(from: account.email, to: to, message: message)
         return message
+    }
+
+    /// Opens the SMTP connection and signs in. A connection that times out on port 465
+    /// is tried again, then tried on port 587 with STARTTLS on the same host.
+    /// Only the connect and sign-in steps repeat, so a mail is never sent twice.
+    private static func connectWithRetry(account: Account, password: String) throws -> SMTPSession {
+        var targets: [(port: Int, startTLS: Bool)] = [(account.smtpPort, account.smtpStartTLS)]
+        if account.smtpPort == 465 && !account.smtpStartTLS {
+            targets.append((587, true))
+        }
+        var lastError: Error?
+        for target in targets {
+            for _ in 1...2 {
+                let s = SMTPSession(host: account.smtpHost, port: target.port, startTLS: target.startTLS)
+                do {
+                    try s.connect()
+                    let caps = try s.hello(helo: heloName(account))
+                    try s.login(user: account.email, password: password, caps: caps)
+                    return s
+                } catch let err as MailError {
+                    s.close()
+                    lastError = err
+                    // A wrong password or a refused sign-in will not get better with a retry.
+                    if case .auth = err { throw err }
+                } catch {
+                    s.close()
+                    lastError = error
+                }
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+        throw lastError ?? MailError.connection("Could not connect to \(account.smtpHost).")
     }
 
     static func test(account: Account, password: String, timeout: TimeInterval = 30) throws {

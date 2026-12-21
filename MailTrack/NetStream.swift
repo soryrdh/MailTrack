@@ -81,7 +81,7 @@ final class LineSocket {
     func write(_ data: Data) throws {
         var offset = 0
         let bytes = [UInt8](data)
-        let deadline = Date().addingTimeInterval(60)
+        let deadline = Date().addingTimeInterval(120)
         while offset < bytes.count {
             if Date() > deadline {
                 throw MailError.connection("The server stopped taking data.")
