@@ -81,6 +81,7 @@ struct MailBody {
     let to: String
     let date: Date
     let text: String
+    var attachments: [MailAttachment] = []
 }
 
 struct MailAttachment {

@@ -187,7 +187,8 @@ enum MIME {
         let date = parseDate(headers["date"] ?? "") ?? Date()
         var plain = ""
         var html = ""
-        collect(headers: headers, body: bodyData, plain: &plain, html: &html)
+        var attachments: [MailAttachment] = []
+        collect(headers: headers, body: bodyData, plain: &plain, html: &html, attachments: &attachments)
         let text: String
         if !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text = plain.trimmingCharacters(in: .newlines)
@@ -196,7 +197,7 @@ enum MIME {
         } else {
             text = "(This message has no readable text.)"
         }
-        return MailBody(subject: subject.isEmpty ? "(no subject)" : subject, from: from, to: to, date: date, text: text)
+        return MailBody(subject: subject.isEmpty ? "(no subject)" : subject, from: from, to: to, date: date, text: text, attachments: attachments)
     }
 
     static func parseHeaderBlock(_ text: String) -> [String: String] {
@@ -229,11 +230,13 @@ enum MIME {
         return headers
     }
 
-    private static func collect(headers: [String: String], body: Data, plain: inout String, html: inout String) {
-        let ct = (headers["content-type"] ?? "text/plain").lowercased()
+    private static func collect(headers: [String: String], body: Data, plain: inout String, html: inout String, attachments: inout [MailAttachment]) {
+        let ctRaw = headers["content-type"] ?? "text/plain"
+        let ct = ctRaw.lowercased()
         let cte = (headers["content-transfer-encoding"] ?? "").lowercased().trimmingCharacters(in: .whitespaces)
+        let disp = (headers["content-disposition"] ?? "").lowercased()
         if ct.contains("multipart/") {
-            let boundary = headerParam(headers["content-type"] ?? "", "boundary")
+            let boundary = headerParam(ctRaw, "boundary")
             if boundary.isEmpty { return }
             let parts = splitParts(body: body, boundary: boundary)
             for p in parts {
@@ -245,8 +248,29 @@ enum MIME {
                     partBody = p.subdata(in: r.upperBound..<p.endIndex)
                 }
                 let ph = parseHeaderBlockData(headData)
-                collect(headers: ph, body: partBody, plain: &plain, html: &html)
+                collect(headers: ph, body: partBody, plain: &plain, html: &html, attachments: &attachments)
             }
+            return
+        }
+        // An attached file (from a sent mail or a received mail) is kept with its name and bytes.
+        let fileName = partFileName(headers)
+        let isText = ct.contains("text/plain") || ct.contains("text/html")
+        let isAttachment = disp.contains("attachment") || (!isText && !fileName.isEmpty && !disp.contains("inline"))
+        if isAttachment {
+            let data: Data
+            if cte.contains("base64") {
+                data = Data(base64Encoded: body.asText, options: .ignoreUnknownCharacters) ?? Data()
+            } else if cte.contains("quoted-printable") {
+                data = decodeQuotedPrintableData(body.asText)
+            } else {
+                data = body
+            }
+            let mime = (ctRaw.split(separator: ";").first.map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            attachments.append(MailAttachment(
+                name: fileName.isEmpty ? "attachment" : fileName,
+                mimeType: mime.isEmpty ? "application/octet-stream" : mime,
+                data: data
+            ))
             return
         }
         let decoded: String
@@ -266,6 +290,27 @@ enum MIME {
         } else if ct.contains("text/html") {
             if html.isEmpty { html = decoded }
         }
+    }
+
+    /// File name of a MIME part: filename=, filename*= (RFC 2231) or name=.
+    private static func partFileName(_ headers: [String: String]) -> String {
+        let disp = headers["content-disposition"] ?? ""
+        let ct = headers["content-type"] ?? ""
+        var name = headerParam(disp, "filename")
+        if name.isEmpty { name = headerParam(ct, "name") }
+        if name.isEmpty {
+            // RFC 2231: filename*=UTF-8''percent%20encoded
+            for piece in disp.components(separatedBy: ";") {
+                let t = piece.trimmingCharacters(in: .whitespaces)
+                if t.lowercased().hasPrefix("filename*=") {
+                    var v = String(t.dropFirst("filename*=".count))
+                    if let q = v.lastIndex(of: "'") { v = String(v[v.index(after: q)...]) }
+                    name = v.removingPercentEncoding ?? v
+                    break
+                }
+            }
+        }
+        return name
     }
 
     private static func headerParam(_ value: String, _ name: String) -> String {
@@ -337,6 +382,12 @@ enum MIME {
     }
 
     static func decodeQuotedPrintable(_ s: String) -> String {
+        let d = decodeQuotedPrintableData(s)
+        return String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1) ?? ""
+    }
+
+    /// Quoted-printable to raw bytes (used for attached files that may not be text).
+    static func decodeQuotedPrintableData(_ s: String) -> Data {
         let bytes = [UInt8](s.utf8)
         var out = [UInt8]()
         var i = 0
@@ -354,7 +405,7 @@ enum MIME {
             out.append(c)
             i += 1
         }
-        return String(data: Data(out), encoding: .utf8) ?? String(data: Data(out), encoding: .isoLatin1) ?? ""
+        return Data(out)
     }
 
     private static func hexValue(_ b: UInt8) -> UInt8? {

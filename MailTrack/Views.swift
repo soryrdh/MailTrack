@@ -309,6 +309,7 @@ struct MessageView: View {
     @State private var alertText: String?
     @State private var showReply = false
     @State private var deleting = false
+    @State private var previewURL: URL?
 
     private var senderAddress: String {
         let from = loaded?.from ?? ""
@@ -343,6 +344,28 @@ struct MessageView: View {
                     Text(AppModel.timeString(b.date)).font(.caption).foregroundStyle(.secondary)
                     Divider()
                     Text(b.text).font(.body).textSelection(.enabled)
+                    if !b.attachments.isEmpty {
+                        Divider()
+                        Text("Attachments (\(b.attachments.count))").font(.headline)
+                        ForEach(Array(b.attachments.enumerated()), id: \.offset) { _, item in
+                            Button {
+                                openAttachment(item)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "paperclip")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.name).font(.subheadline).lineLimit(2)
+                                        Text(attachmentSize(item.data.count)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "eye")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 } else if let e = errorText {
                     Text(e).foregroundStyle(.red)
                 } else {
@@ -382,12 +405,42 @@ struct MessageView: View {
         .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
             Button("OK", role: .cancel) {}
         }
+        .quickLookPreview($previewURL)
+        .onDisappear {
+            if let u = previewURL {
+                previewURL = nil
+                try? FileManager.default.removeItem(at: u)
+            }
+        }
         .task {
             do {
                 loaded = try await model.message(uid: uid, mailbox: mailbox)
             } catch {
                 errorText = error.localizedDescription
             }
+        }
+    }
+
+    private func attachmentSize(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1f MB", Double(n) / 1_000_000) }
+        if n >= 1_000 { return "\(n / 1_000) KB" }
+        return "\(n) bytes"
+    }
+
+    /// Writes the attachment to a temp file and shows it in the Quick Look preview.
+    private func openAttachment(_ item: MailAttachment) {
+        let clean = item.name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        let name = clean.isEmpty ? "attachment" : clean
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try item.data.write(to: url, options: .atomic)
+            if let old = previewURL, old != url { try? FileManager.default.removeItem(at: old) }
+            previewURL = url
+        } catch {
+            alertText = "Could not open \(item.name): \(error.localizedDescription)"
         }
     }
 
