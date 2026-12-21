@@ -39,27 +39,19 @@ enum MIME {
             m += htmlQP
             return m
         }
-        // Spam filters expect a plain-text part beside the HTML part. A mail with
-        // only HTML (and a hidden image) plus an attachment gets scored as spam.
-        // Standard shape: multipart/mixed (multipart/alternative (text, HTML), files).
+        // Mail with an attachment is plain text only. A hidden 1x1 image (the
+        // tracking pixel) in an HTML part next to an attachment is a spam signal
+        // (SpamAssassin HTML_IMAGE_ONLY, MPART_ALT_DIFF; iCloud junk filter), so
+        // attachment mail has no HTML part and no pixel: one text/plain body part
+        // inside multipart/mixed, then the files.
         let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let alt = "mt-alt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         m += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n"
         m += "\r\n"
         m += "--\(boundary)\r\n"
-        m += "Content-Type: multipart/alternative; boundary=\"\(alt)\"\r\n"
-        m += "\r\n"
-        m += "--\(alt)\r\n"
         m += "Content-Type: text/plain; charset=UTF-8\r\n"
         m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
         m += textQP
-        m += "\r\n--\(alt)\r\n"
-        m += "Content-Type: text/html; charset=UTF-8\r\n"
-        m += "Content-Transfer-Encoding: quoted-printable\r\n"
-        m += "\r\n"
-        m += htmlQP
-        m += "\r\n--\(alt)--\r\n"
         for a in attachments {
             let safe = asciiFileName(a.name)
             m += "\r\n--\(boundary)\r\n"
