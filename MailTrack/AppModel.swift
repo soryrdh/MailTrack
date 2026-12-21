@@ -257,8 +257,16 @@ final class AppModel: ObservableObject {
             opens: []
         )
         addLocalSent(mail)
+        // The mail is sent. The tracker call and the Sent folder sync run in the
+        // background so the Write screen says Sent at once.
+        Task { await self.finishSent(acc: acc, password: pw, mail: mail, message: message) }
+        return nil
+    }
+
+    /// Records the sent mail on the tracker and makes sure a copy is in the Sent folder.
+    private func finishSent(acc: Account, password pw: String, mail: TrackedMail, message: String) async {
         do {
-            try await TrackerClient.registerSent(base: acc.trackerURL, id: id, to: mail.to, subject: mail.subject)
+            try await TrackerClient.registerSent(base: acc.trackerURL, id: mail.id, to: mail.to, subject: mail.subject)
         } catch {
             errorMessage = "Sent, but the tracker did not record it: \(error.localizedDescription)"
         }
@@ -279,7 +287,6 @@ final class AppModel: ObservableObject {
                 errorMessage = "Sent, but the copy could not be saved in the Sent folder: \(error.localizedDescription)"
             }
         }
-        return nil
     }
 
     /// Finds the sent copy of a tracked mail in the Sent folder, so a tap in Opens can open it.

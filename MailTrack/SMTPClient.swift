@@ -8,7 +8,7 @@ final class SMTPSession {
     private let connectTimeout: TimeInterval
     private var sock: LineSocket?
 
-    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 60) {
+    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 20) {
         self.host = host
         self.port = port
         self.startTLS = startTLS
@@ -129,9 +129,9 @@ enum SMTP {
         return message
     }
 
-    /// Opens the SMTP connection and signs in. A connection that times out on port 465
-    /// is tried again, then tried on port 587 with STARTTLS on the same host.
-    /// Only the connect and sign-in steps repeat, so a mail is never sent twice.
+    /// Opens the SMTP connection and signs in. When port 465 does not answer in 20 s,
+    /// the app tries port 587 with STARTTLS on the same host once. Only the connect
+    /// and sign-in steps repeat, so a mail is never sent twice.
     private static func connectWithRetry(account: Account, password: String) throws -> SMTPSession {
         var targets: [(port: Int, startTLS: Bool)] = [(account.smtpPort, account.smtpStartTLS)]
         if account.smtpPort == 465 && !account.smtpStartTLS {
@@ -139,23 +139,20 @@ enum SMTP {
         }
         var lastError: Error?
         for target in targets {
-            for _ in 1...2 {
-                let s = SMTPSession(host: account.smtpHost, port: target.port, startTLS: target.startTLS)
-                do {
-                    try s.connect()
-                    let caps = try s.hello(helo: heloName(account))
-                    try s.login(user: account.email, password: password, caps: caps)
-                    return s
-                } catch let err as MailError {
-                    s.close()
-                    lastError = err
-                    // A wrong password or a refused sign-in will not get better with a retry.
-                    if case .auth = err { throw err }
-                } catch {
-                    s.close()
-                    lastError = error
-                }
-                Thread.sleep(forTimeInterval: 1.0)
+            let s = SMTPSession(host: account.smtpHost, port: target.port, startTLS: target.startTLS)
+            do {
+                try s.connect()
+                let caps = try s.hello(helo: heloName(account))
+                try s.login(user: account.email, password: password, caps: caps)
+                return s
+            } catch let err as MailError {
+                s.close()
+                lastError = err
+                // A wrong password or a refused sign-in will not get better on another port.
+                if case .auth = err { throw err }
+            } catch {
+                s.close()
+                lastError = error
             }
         }
         throw lastError ?? MailError.connection("Could not connect to \(account.smtpHost).")
