@@ -82,6 +82,11 @@ struct MailBody {
     let text: String
 }
 
+struct MailTarget: Hashable {
+    let uid: Int
+    let mailbox: String
+}
+
 struct TrackedOpen: Codable, Hashable, Identifiable {
     let at: Double
     let ua: String

@@ -557,9 +557,12 @@ struct ComposeView: View {
 
 struct TrackedView: View {
     @EnvironmentObject var model: AppModel
+    @State private var path = NavigationPath()
+    @State private var alertText: String?
+    @State private var opening: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let err = model.errorMessage {
                     Section {
@@ -571,26 +574,46 @@ struct TrackedView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(model.tracked) { m in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(m.subject).font(.subheadline).bold()
-                        Text("To: \(m.to)").font(.caption).foregroundStyle(.secondary)
-                        Text("Sent \(AppModel.timeString(m.date))").font(.caption).foregroundStyle(.secondary)
-                        if let last = m.opens.last {
-                            Label(
-                                "Opened \(m.opens.count) time\(m.opens.count == 1 ? "" : "s") — last \(AppModel.timeString(last.date))",
-                                systemImage: "checkmark.circle.fill"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                        } else {
-                            Label("Not opened yet", systemImage: "circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    Button {
+                        open(m)
+                    } label: {
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(m.subject).font(.subheadline).bold()
+                                Text("To: \(m.to)").font(.caption).foregroundStyle(.secondary)
+                                Text("Sent \(AppModel.timeString(m.date))").font(.caption).foregroundStyle(.secondary)
+                                if let last = m.opens.last {
+                                    Label(
+                                        "Opened \(m.opens.count) time\(m.opens.count == 1 ? "" : "s") — last \(AppModel.timeString(last.date))",
+                                        systemImage: "checkmark.circle.fill"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                                } else {
+                                    Label("Not opened yet", systemImage: "circle")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if opening == m.id {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(opening != nil)
                 }
             }
             .navigationTitle("Opens")
+            .navigationDestination(for: MailTarget.self) { t in
+                MessageView(uid: t.uid, mailbox: t.mailbox)
+            }
             .refreshable {
                 await model.refreshTracker()
             }
@@ -605,6 +628,22 @@ struct TrackedView: View {
             }
             .task {
                 await model.refreshTracker()
+            }
+            .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
+                Button("OK", role: .cancel) {}
+            }
+        }
+    }
+
+    private func open(_ m: TrackedMail) {
+        opening = m.id
+        Task {
+            let target = await model.findSentMessage(for: m)
+            opening = nil
+            if let t = target {
+                path.append(t)
+            } else {
+                alertText = "The sent copy of this email was not found in the Sent folder."
             }
         }
     }

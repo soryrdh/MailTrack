@@ -261,7 +261,65 @@ final class AppModel: ObservableObject {
         } catch {
             errorMessage = "Sent, but the tracker did not record it: \(error.localizedDescription)"
         }
+        // Show the new mail in Sent at once. Some servers save the copy a moment later, so try twice.
+        await loadSent(force: true)
+        if sentMatch(subject: mail.subject, to: mail.to, near: mail.date) == nil {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await loadSent(force: true)
+        }
         return nil
+    }
+
+    /// Finds the sent copy of a tracked mail in the Sent folder, so a tap in Opens can open it.
+    func findSentMessage(for m: TrackedMail) async -> MailTarget? {
+        guard account != nil else { return nil }
+        if !sentLoaded || Date().timeIntervalSince(sentFetchedAt) > 15 {
+            await loadSent(force: true)
+        }
+        if let hit = sentMatch(subject: m.subject, to: m.to, near: m.date) {
+            return MailTarget(uid: hit.uid, mailbox: sentMailbox)
+        }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        await loadSent(force: true)
+        if let hit = sentMatch(subject: m.subject, to: m.to, near: m.date) {
+            return MailTarget(uid: hit.uid, mailbox: sentMailbox)
+        }
+        return nil
+    }
+
+    /// Picks the Sent message with the same subject and recipient, sent near the given date.
+    private func sentMatch(subject: String, to: String, near date: Date) -> MailSummary? {
+        let want = AppModel.normSubject(subject)
+        let rcpts = AppModel.emailAddresses(to)
+        let close = sent.filter { item in
+            guard AppModel.normSubject(item.subject) == want else { return false }
+            guard abs(item.date.timeIntervalSince(date)) <= 2 * 60 * 60 else { return false }
+            if rcpts.isEmpty { return true }
+            let have = Set(AppModel.emailAddresses(item.to))
+            return rcpts.contains { have.contains($0) }
+        }
+        return close.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+    }
+
+    static func normSubject(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    static func emailAddresses(_ text: String) -> [String] {
+        var out: [String] = []
+        for part in text.split(whereSeparator: { ",;".contains($0) }) {
+            let p = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            var addr = p
+            if let l = p.firstIndex(of: "<"), let r = p.firstIndex(of: ">"), l < r {
+                addr = String(p[p.index(after: l)..<r])
+            }
+            addr = addr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if addr.contains("@") { out.append(addr) }
+        }
+        return out
     }
 
     func refreshTracker() async {
