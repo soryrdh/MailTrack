@@ -213,6 +213,10 @@ final class AppModel: ObservableObject {
 
     private func notifyNewOpens() async {
         let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        // If notifications are not allowed, keep the opens unseen so they can
+        // still be announced after the user turns notifications on.
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
         for m in tracked {
             let key = "MailTrack.seen.\(m.id)"
             let seen = defaults.integer(forKey: key)

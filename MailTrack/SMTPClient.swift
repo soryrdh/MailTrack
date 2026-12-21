@@ -46,15 +46,17 @@ final class SMTPSession {
     }
 
     /// Says hello, switches to TLS first when STARTTLS is used, and returns the server's capabilities.
-    func hello() throws -> String {
+    /// The EHLO name is the sender's real domain, not "mailtrack.local": a made-up
+    /// ".local" name is a spam signal.
+    func hello(helo: String) throws -> String {
         guard let s = sock else { throw MailError.connection("Not connected.") }
-        try s.write("EHLO mailtrack.local\r\n")
+        try s.write("EHLO \(helo)\r\n")
         var caps = try reply(expected: [250], "hello")
         if startTLS {
             try s.write("STARTTLS\r\n")
             _ = try reply(expected: [220], "starttls")
             s.startTLS()
-            try s.write("EHLO mailtrack.local\r\n")
+            try s.write("EHLO \(helo)\r\n")
             caps = try reply(expected: [250], "hello after starttls")
         }
         return caps
@@ -123,7 +125,7 @@ enum SMTP {
         let s = SMTPSession(host: account.smtpHost, port: account.smtpPort, startTLS: account.smtpStartTLS)
         try s.connect()
         defer { s.close() }
-        let caps = try s.hello()
+        let caps = try s.hello(helo: heloName(account))
         try s.login(user: account.email, password: password, caps: caps)
         try s.send(from: account.email, to: to, message: message)
     }
@@ -132,7 +134,16 @@ enum SMTP {
         let s = SMTPSession(host: account.smtpHost, port: account.smtpPort, startTLS: account.smtpStartTLS, timeout: timeout)
         try s.connect()
         defer { s.close() }
-        let caps = try s.hello()
+        let caps = try s.hello(helo: heloName(account))
         try s.login(user: account.email, password: password, caps: caps)
+    }
+
+    /// A real host name for EHLO: the sender's mail domain, or the SMTP host as fallback.
+    private static func heloName(_ account: Account) -> String {
+        let domain = account.email.split(separator: "@").last.map(String.init) ?? ""
+        let clean = domain.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
+        if clean.contains(".") { return clean }
+        let host = account.smtpHost.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
+        return host.contains(".") ? host : "localhost"
     }
 }

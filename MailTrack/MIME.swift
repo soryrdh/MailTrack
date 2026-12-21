@@ -25,6 +25,7 @@ enum MIME {
         var m = ""
         m += "From: \(fromHeader)\r\n"
         m += "To: \(to.joined(separator: ", "))\r\n"
+        m += "Reply-To: \(fromAddress)\r\n"
         m += "Subject: \(encodeHeader(subject))\r\n"
         m += "Date: \(rfc2822(Date()))\r\n"
         m += "Message-ID: \(messageID)\r\n"
