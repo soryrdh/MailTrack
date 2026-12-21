@@ -112,7 +112,7 @@ final class SMTPSession {
 }
 
 enum SMTP {
-    static func send(account: Account, password: String, to: [String], subject: String, body: String, trackingID: String, attachments: [MailAttachment] = []) throws -> String {
+    static func send(account: Account, password: String, to: [String], subject: String, body: String, trackingID: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15) throws -> String {
         let message = MIME.buildMessage(
             fromName: account.displayName,
             fromAddress: account.email,
@@ -121,7 +121,9 @@ enum SMTP {
             body: body,
             trackingID: trackingID,
             trackerBase: account.trackerURL,
-            attachments: attachments
+            attachments: attachments,
+            fontFamily: fontFamily,
+            fontSize: fontSize
         )
         let s = try connectWithRetry(account: account, password: password)
         defer { s.close() }

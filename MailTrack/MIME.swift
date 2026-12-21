@@ -5,7 +5,7 @@ import Foundation
 enum MIME {
     // MARK: Outgoing
 
-    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = []) -> String {
+    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15) -> String {
         let fromHeader: String
         if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
             fromHeader = fromAddress
@@ -19,7 +19,15 @@ enum MIME {
             .replacingOccurrences(of: "\n", with: "<br>\n")
         let base = trackerBase.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let pixel = "<img src=\"\(base)/open/\(trackingID).gif\" width=\"1\" height=\"1\" alt=\"\" style=\"border:0;width:1px;height:1px;display:block\">"
-        let html = "<!doctype html><html><body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
+        // Font style and size are plain inline CSS on the body: family and size only.
+        // No color changes, no extra images or links, so they add no spam points.
+        let rawFamily = fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = rawFamily.filter { ch in
+            ch.isLetter || ch.isNumber || ch == " " || ch == "," || ch == "-" || ch == "'"
+        }
+        let family = rawFamily.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : (allowed.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : allowed)
+        let size = min(48, max(10, fontSize))
+        let html = "<!doctype html><html><body style=\"font-family:\(family);font-size:\(size)px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
         let htmlQP = qpEncode(html)
         let textQP = qpEncode(body)
 

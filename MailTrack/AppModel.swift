@@ -233,7 +233,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Sends one tracked email. Returns nil on success, or the error text.
-    func send(to rawTo: String, subject: String, body: String, attachments: [MailAttachment] = []) async -> String? {
+    func send(to rawTo: String, subject: String, body: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15) async -> String? {
         guard let acc = account, let pw = password else { return "Sign in first." }
         let recipients = rawTo
             .split(whereSeparator: { ",;".contains($0) })
@@ -244,7 +244,7 @@ final class AppModel: ObservableObject {
         let message: String
         do {
             message = try await Task.detached(priority: .userInitiated) { () -> String in
-                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, trackingID: id, attachments: attachments)
+                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, trackingID: id, attachments: attachments, fontFamily: fontFamily, fontSize: fontSize)
             }.value
         } catch {
             return error.localizedDescription

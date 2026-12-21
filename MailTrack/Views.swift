@@ -491,8 +491,12 @@ struct ComposeView: View {
     @State private var addingPhotos = false
     @State private var sending = false
     @State private var alertText: String?
+    @State private var fontName = "Default"
+    @State private var fontSize = 15
 
     private let maxTotalBytes = 20 * 1024 * 1024
+    private let fontNames = ["Default", "Arial", "Georgia", "Times New Roman", "Courier New"]
+    private let fontSizes = [12, 14, 15, 18, 22, 28]
 
     init(to: String = "", subject: String = "", bodyText: String = "") {
         _to = State(initialValue: to)
@@ -514,7 +518,24 @@ struct ComposeView: View {
                 }
                 Section("Message") {
                     TextEditor(text: $bodyText)
+                        .font(editorFont)
                         .frame(minHeight: 220)
+                }
+                Section {
+                    Picker("Style", selection: $fontName) {
+                        ForEach(fontNames, id: \.self) { name in
+                            Text(name).tag(name)
+                        }
+                    }
+                    Picker("Size", selection: $fontSize) {
+                        ForEach(fontSizes, id: \.self) { size in
+                            Text("\(size) pt").tag(size)
+                        }
+                    }
+                } header: {
+                    Text("Font")
+                } footer: {
+                    Text("The font style and size apply to the email text. A mail with an attachment is sent as plain text, so it has no font style.")
                 }
                 Section("Attachments") {
                     ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
@@ -586,6 +607,29 @@ struct ComposeView: View {
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
             }
+        }
+    }
+
+    /// Font shown in the Write box while you type.
+    private var editorFont: Font {
+        let size = CGFloat(fontSize)
+        switch fontName {
+        case "Arial": return .custom("ArialMT", size: size)
+        case "Georgia": return .custom("Georgia", size: size)
+        case "Times New Roman": return .custom("TimesNewRomanPSMT", size: size)
+        case "Courier New": return .custom("CourierNewPSMT", size: size)
+        default: return .system(size: size)
+        }
+    }
+
+    /// The same font as a small CSS value for the HTML part of the mail.
+    private var cssFontFamily: String {
+        switch fontName {
+        case "Arial": return "Arial,Helvetica,sans-serif"
+        case "Georgia": return "Georgia,'Times New Roman',serif"
+        case "Times New Roman": return "'Times New Roman',Times,serif"
+        case "Courier New": return "'Courier New',Courier,monospace"
+        default: return "-apple-system,Helvetica,Arial,sans-serif"
         }
     }
 
@@ -661,7 +705,7 @@ struct ComposeView: View {
     private func send() {
         sending = true
         Task {
-            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments)
+            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments, fontFamily: cssFontFamily, fontSize: fontSize)
             sending = false
             if let err = err {
                 alertText = err
@@ -670,6 +714,8 @@ struct ComposeView: View {
                 subject = ""
                 bodyText = ""
                 attachments = []
+                fontName = "Default"
+                fontSize = 15
                 alertText = "Sent. When the receiver opens it, the open appears in the Opens tab and you get a notification."
             }
         }
