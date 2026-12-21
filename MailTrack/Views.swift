@@ -135,7 +135,12 @@ struct SetupView: View {
             }
             .navigationTitle("MailTrack")
             .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { dismissKeyboard() }
+                }
+            }
         }
     }
 
@@ -349,7 +354,6 @@ struct MessageView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.immediately)
-        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         .navigationTitle("Message")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -520,7 +524,12 @@ struct ComposeView: View {
             }
             .navigationTitle("Write")
             .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { dismissKeyboard() }
+                }
+            }
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
             }
@@ -700,7 +709,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .scrollDismissesKeyboard(.immediately)
-            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { dismissKeyboard() }
+                }
+            }
             .onAppear {
                 trackerURL = model.account?.trackerURL ?? TrackerClient.defaultBase
                 pushTopicField = model.pushTopic
