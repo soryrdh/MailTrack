@@ -607,12 +607,26 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var trackerURL = ""
     @State private var note: String?
+    @State private var pushTopicField = ""
+    @State private var pushNote: String?
+    @State private var savingPush = false
     @State private var confirmSignOut = false
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(v) (\(b))"
+    }
+
+    private func savePushTopic() {
+        savingPush = true
+        pushNote = nil
+        let topic = pushTopicField
+        Task {
+            let err = await model.updatePushTopic(topic)
+            savingPush = false
+            pushNote = err ?? "Saved. Subscribe to this topic in the ntfy app."
+        }
     }
 
     var body: some View {
@@ -639,6 +653,27 @@ struct SettingsView: View {
                     Text("Open tracker")
                 } footer: {
                     Text("The Cloudflare Worker that records opens. Only change this if you deploy your own copy.")
+                }
+                Section {
+                    TextField("Push topic", text: $pushTopicField)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        savePushTopic()
+                    } label: {
+                        HStack {
+                            if savingPush { ProgressView() }
+                            Text("Save push topic")
+                        }
+                    }
+                    .disabled(savingPush || pushTopicField.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let p = pushNote {
+                        Text(p).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Alerts when the app is closed")
+                } footer: {
+                    Text("iOS does not let MailTrack check mail while it is closed. Install the free ntfy app (ntfy.sh), subscribe to a topic there, and type the same topic here. The tracker will push a notification to that topic as soon as a sent mail is opened, even when MailTrack is closed. Use a hard-to-guess topic name so nobody else can subscribe to it.")
                 }
                 Section {
                     Button("Refresh opens now") {
@@ -668,6 +703,7 @@ struct SettingsView: View {
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onAppear {
                 trackerURL = model.account?.trackerURL ?? TrackerClient.defaultBase
+                pushTopicField = model.pushTopic
             }
             .confirmationDialog("Sign out of MailTrack?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) {

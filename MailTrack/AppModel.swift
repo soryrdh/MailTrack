@@ -18,6 +18,7 @@ final class AppModel: ObservableObject {
     @Published var sentMailbox = "Sent"
     @Published var errorMessage: String?
     @Published var signInLog: [SignInEntry] = []
+    @Published var pushTopic: String = ""
 
     private let defaults = UserDefaults.standard
     private var inboxFetchedAt = Date.distantPast
@@ -26,9 +27,17 @@ final class AppModel: ObservableObject {
 
     private init() {
         if let data = defaults.data(forKey: "MailTrack.account"),
-           let acc = try? JSONDecoder().decode(Account.self, from: data) {
+           var acc = try? JSONDecoder().decode(Account.self, from: data) {
+            // Move accounts saved with the old workers.dev tracker to the new address.
+            if acc.trackerURL.isEmpty || acc.trackerURL.contains("workers.dev") {
+                acc.trackerURL = TrackerClient.defaultBase
+                if let saved = try? JSONEncoder().encode(acc) {
+                    defaults.set(saved, forKey: "MailTrack.account")
+                }
+            }
             account = acc
         }
+        pushTopic = defaults.string(forKey: "MailTrack.pushTopic") ?? ""
         baselineDone = defaults.bool(forKey: "MailTrack.baselineDone")
         tracked = loadLocalSent().sorted { $0.sentAt > $1.sentAt }
         signInLog = SignInLog.load()
@@ -60,6 +69,9 @@ final class AppModel: ObservableObject {
             defaults.set(data, forKey: "MailTrack.account")
         }
         account = chosen
+        if !pushTopic.isEmpty {
+            try? await TrackerClient.registerPush(base: chosen.trackerURL, topic: pushTopic)
+        }
         inbox = []
         inboxLoaded = false
         inboxFetchedAt = .distantPast
@@ -104,6 +116,27 @@ final class AppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(acc) {
             defaults.set(data, forKey: "MailTrack.account")
         }
+        if !pushTopic.isEmpty {
+            Task { try? await TrackerClient.registerPush(base: acc.trackerURL, topic: pushTopic) }
+        }
+    }
+
+    /// Saves the ntfy topic and sends it to the worker. Returns nil on success, or the error text.
+    func updatePushTopic(_ raw: String) async -> String? {
+        let topic = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !topic.isEmpty {
+            let ok = topic.range(of: "^[A-Za-z0-9_-]{4,64}$", options: .regularExpression) != nil
+            if !ok { return "Use 4 to 64 letters, numbers, - or _." }
+        }
+        defaults.set(topic, forKey: "MailTrack.pushTopic")
+        pushTopic = topic
+        guard let acc = account else { return nil }
+        do {
+            try await TrackerClient.registerPush(base: acc.trackerURL, topic: topic)
+        } catch {
+            return error.localizedDescription
+        }
+        return nil
     }
 
     func requestNotifications() async {

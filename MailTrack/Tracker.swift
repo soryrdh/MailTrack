@@ -6,7 +6,8 @@ struct OpensResponse: Codable {
 
 /// Talks to the MailTrack tracker Worker (mailtrack/worker in this folder).
 enum TrackerClient {
-    static let defaultBase = "https://mailtrack-tracker.iadvocay.workers.dev"
+    static let defaultBase = "https://track.iadvocacy.org"
+    static let oldBase = "https://mailtrack-tracker.iadvocay.workers.dev"
 
     static var deviceId: String {
         let key = "MailTrack.deviceId"
@@ -31,6 +32,23 @@ enum TrackerClient {
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw MailError.connection("The tracker did not accept the sent mail.")
+        }
+    }
+
+    /// Saves the ntfy topic for this device. The worker pushes there when a mail is opened.
+    static func registerPush(base: String, topic: String) async throws {
+        let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: clean + "/api/push") else {
+            throw MailError.connection("The tracker address is not valid.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 20
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["device": deviceId, "topic": topic])
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw MailError.connection("The tracker did not accept the push topic.")
         }
     }
 

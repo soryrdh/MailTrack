@@ -3,11 +3,15 @@
 // The iOS app calls POST /api/sent after it sends a tracked email, and adds
 // /open/<id>.gif to the HTML part. When the receiver's mail app loads that
 // image this Worker records the open, and GET /api/opens tells the app.
+// If the owner set a push topic (ntfy), the Worker also pushes a notification
+// there so the phone hears about the open even when the app is closed.
 //
 // Routes:
 //   POST /api/sent        {id, device, to, subject}        -> 200 {ok:true}
 //   GET  /open/<id>.gif   (tracking pixel)                 -> 1x1 GIF
 //   GET  /api/opens?device=<device>                        -> {mails:[...]}
+//   POST /api/push        {device, topic}                  -> 200 {ok:true}
+//   GET  /api/push?device=<device>                         -> {topic}
 //   GET  /api/health                                       -> {ok:true}
 
 const GIF = Uint8Array.from([
@@ -32,13 +36,38 @@ async function ensureSchema(env) {
     env.DB.prepare(
       "CREATE TABLE IF NOT EXISTS opens (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id TEXT NOT NULL, at INTEGER NOT NULL, ua TEXT)"
     ),
+    env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS devices (device TEXT PRIMARY KEY, push_topic TEXT NOT NULL)"
+    ),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS opens_mail ON opens(mail_id)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS mails_device ON mails(device)"),
   ]);
 }
 
+async function pushOpen(env, mail) {
+  try {
+    const row = await env.DB.prepare("SELECT push_topic FROM devices WHERE device = ?")
+      .bind(mail.device)
+      .first();
+    const topic = row && row.push_topic;
+    if (!topic) return;
+    const body = `"${mail.subject || "(no subject)"}" to ${mail.to_addr || "the recipient"} was opened.`;
+    await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
+      method: "POST",
+      headers: {
+        Title: "Email opened",
+        Tags: "eyes",
+        Priority: "default",
+      },
+      body,
+    });
+  } catch {
+    // A push failure must never stop the pixel.
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -66,6 +95,42 @@ export default {
         return json({ ok: true, id });
       }
 
+      if (request.method === "POST" && path === "/api/push") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return json({ error: "bad json" }, 400);
+        }
+        const device = String(body.device || "").slice(0, 80);
+        const topic = String(body.topic || "").trim();
+        if (!device) return json({ error: "device is required" }, 400);
+        await ensureSchema(env);
+        if (!topic) {
+          await env.DB.prepare("DELETE FROM devices WHERE device = ?").bind(device).run();
+          return json({ ok: true, topic: "" });
+        }
+        if (!/^[A-Za-z0-9_-]{4,64}$/.test(topic)) {
+          return json({ error: "topic must be 4-64 letters, numbers, - or _" }, 400);
+        }
+        await env.DB.prepare(
+          "INSERT OR REPLACE INTO devices (device, push_topic) VALUES (?, ?)"
+        )
+          .bind(device, topic)
+          .run();
+        return json({ ok: true, topic });
+      }
+
+      if (request.method === "GET" && path === "/api/push") {
+        const device = url.searchParams.get("device") || "";
+        if (!device) return json({ error: "device is required" }, 400);
+        await ensureSchema(env);
+        const row = await env.DB.prepare("SELECT push_topic FROM devices WHERE device = ?")
+          .bind(device)
+          .first();
+        return json({ topic: (row && row.push_topic) || "" });
+      }
+
       const pixel = path.match(/^\/open\/([a-zA-Z0-9_-]+)\.gif$/);
       if (pixel) {
         const id = pixel[1];
@@ -74,6 +139,12 @@ export default {
           await env.DB.prepare("INSERT INTO opens (mail_id, at, ua) VALUES (?, ?, ?)")
             .bind(id, Date.now(), (request.headers.get("user-agent") || "").slice(0, 300))
             .run();
+          const mail = await env.DB.prepare("SELECT id, device, to_addr, subject FROM mails WHERE id = ?")
+            .bind(id)
+            .first();
+          if (mail) {
+            await pushOpen(env, mail);
+          }
         } catch {
           // Never fail the pixel: the receiver still gets a 1x1 image.
         }
