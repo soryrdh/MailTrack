@@ -610,11 +610,33 @@ struct ComposeView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
-                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? mimeForExtension(url.pathExtension)
                 addAttachment(MailAttachment(name: url.lastPathComponent, mimeType: mime, data: data))
             } catch {
                 alertText = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// A correct MIME type for common files when the system has no type for the extension.
+    private func mimeForExtension(_ rawExt: String) -> String {
+        switch rawExt.lowercased() {
+        case "pdf": return "application/pdf"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "webp": return "image/webp"
+        case "txt": return "text/plain"
+        case "csv": return "text/csv"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls": return "application/vnd.ms-excel"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "ppt": return "application/vnd.ms-powerpoint"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "zip": return "application/zip"
+        default: return "application/octet-stream"
         }
     }
 

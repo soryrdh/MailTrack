@@ -21,6 +21,7 @@ enum MIME {
         let pixel = "<img src=\"\(base)/open/\(trackingID).gif\" width=\"1\" height=\"1\" alt=\"\" style=\"border:0;width:1px;height:1px;display:block\">"
         let html = "<!doctype html><html><body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
         let htmlQP = qpEncode(html)
+        let textQP = qpEncode(body)
 
         var m = ""
         m += "From: \(fromHeader)\r\n"
@@ -38,14 +39,27 @@ enum MIME {
             m += htmlQP
             return m
         }
+        // Spam filters expect a plain-text part beside the HTML part. A mail with
+        // only HTML (and a hidden image) plus an attachment gets scored as spam.
+        // Standard shape: multipart/mixed (multipart/alternative (text, HTML), files).
         let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let alt = "mt-alt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         m += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n"
         m += "\r\n"
         m += "--\(boundary)\r\n"
+        m += "Content-Type: multipart/alternative; boundary=\"\(alt)\"\r\n"
+        m += "\r\n"
+        m += "--\(alt)\r\n"
+        m += "Content-Type: text/plain; charset=UTF-8\r\n"
+        m += "Content-Transfer-Encoding: quoted-printable\r\n"
+        m += "\r\n"
+        m += textQP
+        m += "\r\n--\(alt)\r\n"
         m += "Content-Type: text/html; charset=UTF-8\r\n"
         m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
         m += htmlQP
+        m += "\r\n--\(alt)--\r\n"
         for a in attachments {
             let safe = asciiFileName(a.name)
             m += "\r\n--\(boundary)\r\n"
