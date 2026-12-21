@@ -115,7 +115,11 @@ final class IMAPSession {
     }
 
     func fetchSummaries(limit: Int = 50) throws -> [MailSummary] {
-        let sel = try select("INBOX")
+        try fetchSummaries(mailbox: "INBOX", limit: limit)
+    }
+
+    func fetchSummaries(mailbox: String, limit: Int = 50) throws -> [MailSummary] {
+        let sel = try select(mailbox)
         if sel.exists == 0 { return [] }
         let next = sel.uidNext ?? sel.exists + 1
         let start = max(1, next - limit)
@@ -149,7 +153,11 @@ final class IMAPSession {
     }
 
     func fetchMessage(uid: Int) throws -> MailBody {
-        _ = try select("INBOX")
+        try fetchMessage(uid: uid, mailbox: "INBOX")
+    }
+
+    func fetchMessage(uid: Int, mailbox: String) throws -> MailBody {
+        _ = try select(mailbox)
         let lines = try send("UID FETCH \(uid) (BODY.PEEK[])")
         var raw: Data? = nil
         for l in lines {
@@ -161,6 +169,56 @@ final class IMAPSession {
         guard let data = raw else { throw MailError.protocolError("The message could not be loaded.") }
         _ = try? send("UID STORE \(uid) +FLAGS (\\Seen)")
         return MIME.parse(data)
+    }
+
+    /// Lists every mailbox name on the server.
+    func listMailboxes() throws -> [String] {
+        let lines = try send("LIST \"\" \"*\"")
+        var out: [String] = []
+        for l in lines {
+            guard l.text.hasPrefix("* LIST ") else { continue }
+            if let name = IMAPSession.mailboxName(l.text) { out.append(name) }
+        }
+        return out
+    }
+
+    /// Reads the mailbox name from a LIST answer line.
+    static func mailboxName(_ line: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: #"^\* LIST \([^)]*\) (?:"[^"]*"|NIL) (.+)$"#, options: [.caseInsensitive]) else { return nil }
+        let ns = line as NSString
+        guard let m = re.firstMatch(in: line, options: [], range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 else { return nil }
+        var name = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+        if name.count >= 2 && name.hasPrefix("\"") && name.hasSuffix("\"") {
+            name = String(name.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+        }
+        return name
+    }
+
+    /// Finds the Sent mailbox name the server uses ("Sent", "INBOX.Sent", "Sent Items", ...).
+    func sentMailbox() -> String {
+        let names = (try? listMailboxes()) ?? []
+        for n in names {
+            let last = n.split(whereSeparator: { $0 == "." || $0 == "/" }).last.map(String.init)?.lowercased() ?? n.lowercased()
+            if last == "sent" || last == "sent items" || last == "sent messages" || last == "sent mail" { return n }
+        }
+        for n in names {
+            let lower = n.lowercased()
+            if lower.contains("sent") && !lower.contains("draft") { return n }
+        }
+        return "Sent"
+    }
+
+    /// Marks a message deleted and removes it from the mailbox.
+    func deleteMessage(uid: Int, mailbox: String) throws {
+        _ = try select(mailbox)
+        _ = try send("UID STORE \(uid) +FLAGS (\\Deleted)")
+        do {
+            _ = try send("UID EXPUNGE \(uid)")
+        } catch {
+            _ = try send("EXPUNGE")
+        }
     }
 
     static func groups(_ pattern: String, _ text: String) -> [String]? {
@@ -200,10 +258,31 @@ enum MailService {
     }
 
     static func fetchMessage(_ acc: Account, password: String, uid: Int) throws -> MailBody {
+        try fetchMessage(acc, password: password, uid: uid, mailbox: "INBOX")
+    }
+
+    static func fetchMessage(_ acc: Account, password: String, uid: Int, mailbox: String) throws -> MailBody {
         let s = IMAPSession(host: acc.imapHost, port: acc.imapPort)
         try s.open()
         defer { s.close() }
         try s.login(email: acc.email, password: password)
-        return try s.fetchMessage(uid: uid)
+        return try s.fetchMessage(uid: uid, mailbox: mailbox)
+    }
+
+    static func fetchSent(_ acc: Account, password: String) throws -> (mailbox: String, mails: [MailSummary]) {
+        let s = IMAPSession(host: acc.imapHost, port: acc.imapPort)
+        try s.open()
+        defer { s.close() }
+        try s.login(email: acc.email, password: password)
+        let box = s.sentMailbox()
+        return (box, try s.fetchSummaries(mailbox: box, limit: 100))
+    }
+
+    static func deleteMessage(_ acc: Account, password: String, uid: Int, mailbox: String) throws {
+        let s = IMAPSession(host: acc.imapHost, port: acc.imapPort)
+        try s.open()
+        defer { s.close() }
+        try s.login(email: acc.email, password: password)
+        try s.deleteMessage(uid: uid, mailbox: mailbox)
     }
 }

@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+/// Resigns the first responder so any open keyboard closes.
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
 
@@ -18,6 +23,8 @@ struct MainView: View {
         TabView {
             InboxView()
                 .tabItem { Label("Inbox", systemImage: "tray") }
+            SentView()
+                .tabItem { Label("Sent", systemImage: "paperplane") }
             ComposeView()
                 .tabItem { Label("Write", systemImage: "square.and.pencil") }
             TrackedView()
@@ -127,6 +134,8 @@ struct SetupView: View {
                 }
             }
             .navigationTitle("MailTrack")
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         }
     }
 
@@ -235,6 +244,13 @@ struct InboxView: View {
                                 .lineLimit(2)
                         }
                     }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { _ = await model.deleteMessage(uid: item.uid, mailbox: "INBOX") }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
                 }
                 if model.inbox.isEmpty && model.inboxLoaded && !model.loadingInbox {
                     Text("No messages in the inbox.")
@@ -243,7 +259,7 @@ struct InboxView: View {
             }
             .navigationTitle("Inbox")
             .navigationDestination(for: Int.self) { uid in
-                MessageView(uid: uid)
+                MessageView(uid: uid, mailbox: "INBOX")
             }
             .refreshable {
                 await model.loadInbox(force: true)
@@ -279,9 +295,37 @@ struct InboxView: View {
 
 struct MessageView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     let uid: Int
+    let mailbox: String
     @State private var loaded: MailBody?
     @State private var errorText: String?
+    @State private var alertText: String?
+    @State private var showReply = false
+    @State private var deleting = false
+
+    private var senderAddress: String {
+        let from = loaded?.from ?? ""
+        if let l = from.firstIndex(of: "<"), let r = from.firstIndex(of: ">"), l < r {
+            return String(from[from.index(after: l)..<r]).trimmingCharacters(in: .whitespaces)
+        }
+        return from.trimmingCharacters(in: .whitespaces)
+    }
+
+    private var replySubject: String {
+        let s = loaded?.subject ?? ""
+        let lower = s.lowercased()
+        if lower.hasPrefix("re:") { return s }
+        return "Re: \(s)"
+    }
+
+    private var replyBody: String {
+        guard let b = loaded else { return "" }
+        let quoted = b.text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "> " + String($0) }
+            .joined(separator: "\n")
+        return "\n\nOn \(AppModel.timeString(b.date)), \(b.from) wrote:\n\(quoted)"
+    }
 
     var body: some View {
         ScrollView {
@@ -304,13 +348,124 @@ struct MessageView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollDismissesKeyboard(.immediately)
+        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         .navigationTitle("Message")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if mailbox == "INBOX" {
+                    Button {
+                        showReply = true
+                    } label: {
+                        Image(systemName: "arrowshape.turn.up.left")
+                    }
+                    .disabled(loaded == nil)
+                }
+                Button(role: .destructive) {
+                    deleteThis()
+                } label: {
+                    if deleting { ProgressView() } else { Image(systemName: "trash") }
+                }
+                .disabled(deleting)
+            }
+        }
+        .sheet(isPresented: $showReply) {
+            ComposeView(to: senderAddress, subject: replySubject, bodyText: replyBody)
+        }
+        .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
         .task {
             do {
-                loaded = try await model.message(uid: uid)
+                loaded = try await model.message(uid: uid, mailbox: mailbox)
             } catch {
                 errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func deleteThis() {
+        deleting = true
+        Task {
+            let err = await model.deleteMessage(uid: uid, mailbox: mailbox)
+            deleting = false
+            if let err = err {
+                alertText = err
+            } else {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - Sent
+
+struct SentView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let err = model.errorMessage {
+                    Section {
+                        Text(err).foregroundStyle(.red).font(.footnote)
+                    }
+                }
+                ForEach(model.sent) { item in
+                    NavigationLink(value: item.uid) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("To: \(item.to)")
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(AppModel.timeString(item.date))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(item.subject)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { _ = await model.deleteMessage(uid: item.uid, mailbox: model.sentMailbox) }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                }
+                if model.sent.isEmpty && model.sentLoaded && !model.loadingSent {
+                    Text("No sent messages.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Sent")
+            .navigationDestination(for: Int.self) { uid in
+                MessageView(uid: uid, mailbox: model.sentMailbox)
+            }
+            .refreshable {
+                await model.loadSent(force: true)
+            }
+            .overlay {
+                if model.loadingSent && model.sent.isEmpty {
+                    ProgressView()
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await model.loadSent(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+            }
+            .task {
+                await model.loadSent(force: false)
             }
         }
     }
@@ -321,11 +476,17 @@ struct MessageView: View {
 struct ComposeView: View {
     @EnvironmentObject var model: AppModel
 
-    @State private var to = ""
-    @State private var subject = ""
-    @State private var bodyText = ""
+    @State private var to: String
+    @State private var subject: String
+    @State private var bodyText: String
     @State private var sending = false
     @State private var alertText: String?
+
+    init(to: String = "", subject: String = "", bodyText: String = "") {
+        _to = State(initialValue: to)
+        _subject = State(initialValue: subject)
+        _bodyText = State(initialValue: bodyText)
+    }
 
     var body: some View {
         NavigationStack {
@@ -358,6 +519,8 @@ struct ComposeView: View {
                 }
             }
             .navigationTitle("Write")
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
             }
@@ -501,6 +664,8 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .scrollDismissesKeyboard(.immediately)
+            .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onAppear {
                 trackerURL = model.account?.trackerURL ?? TrackerClient.defaultBase
             }

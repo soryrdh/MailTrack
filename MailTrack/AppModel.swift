@@ -12,11 +12,16 @@ final class AppModel: ObservableObject {
     @Published var loadingInbox = false
     @Published var loadingTracked = false
     @Published var inboxLoaded = false
+    @Published var sent: [MailSummary] = []
+    @Published var loadingSent = false
+    @Published var sentLoaded = false
+    @Published var sentMailbox = "Sent"
     @Published var errorMessage: String?
     @Published var signInLog: [SignInEntry] = []
 
     private let defaults = UserDefaults.standard
     private var inboxFetchedAt = Date.distantPast
+    private var sentFetchedAt = Date.distantPast
     private var baselineDone = false
 
     private init() {
@@ -58,6 +63,9 @@ final class AppModel: ObservableObject {
         inbox = []
         inboxLoaded = false
         inboxFetchedAt = .distantPast
+        sent = []
+        sentLoaded = false
+        sentFetchedAt = .distantPast
         await requestNotifications()
         await loadInbox(force: true)
         await refreshTracker()
@@ -84,6 +92,8 @@ final class AppModel: ObservableObject {
         account = nil
         inbox = []
         inboxLoaded = false
+        sent = []
+        sentLoaded = false
         errorMessage = nil
     }
 
@@ -111,6 +121,9 @@ final class AppModel: ObservableObject {
         if Date().timeIntervalSince(inboxFetchedAt) > 60 {
             await loadInbox(force: true)
         }
+        if sentLoaded && Date().timeIntervalSince(sentFetchedAt) > 60 {
+            await loadSent(force: true)
+        }
     }
 
     func loadInbox(force: Bool) async {
@@ -131,18 +144,59 @@ final class AppModel: ObservableObject {
         loadingInbox = false
     }
 
-    func message(uid: Int) async throws -> MailBody {
+    func message(uid: Int, mailbox: String = "INBOX") async throws -> MailBody {
         guard let acc = account, let pw = password else {
             throw MailError.auth("Sign in first.")
         }
         let body = try await Task.detached(priority: .userInitiated) {
-            try MailService.fetchMessage(acc, password: pw, uid: uid)
+            try MailService.fetchMessage(acc, password: pw, uid: uid, mailbox: mailbox)
         }.value
-        if let i = inbox.firstIndex(where: { $0.uid == uid }) {
-            let s = inbox[i]
-            inbox[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true)
+        if mailbox == "INBOX" {
+            if let i = inbox.firstIndex(where: { $0.uid == uid }) {
+                let s = inbox[i]
+                inbox[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true)
+            }
+        } else if let i = sent.firstIndex(where: { $0.uid == uid }) {
+            let s = sent[i]
+            sent[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true)
         }
         return body
+    }
+
+    func loadSent(force: Bool) async {
+        guard let acc = account, let pw = password, !loadingSent else { return }
+        if !force && Date().timeIntervalSince(sentFetchedAt) < 30 { return }
+        loadingSent = true
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try MailService.fetchSent(acc, password: pw)
+            }.value
+            sentMailbox = result.mailbox
+            sent = result.mails
+            sentFetchedAt = Date()
+            sentLoaded = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        loadingSent = false
+    }
+
+    /// Deletes one message on the server. Returns nil on success, or the error text.
+    func deleteMessage(uid: Int, mailbox: String) async -> String? {
+        guard let acc = account, let pw = password else { return "Sign in first." }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try MailService.deleteMessage(acc, password: pw, uid: uid, mailbox: mailbox)
+            }.value
+        } catch {
+            return error.localizedDescription
+        }
+        if mailbox == "INBOX" {
+            inbox.removeAll { $0.uid == uid }
+        } else {
+            sent.removeAll { $0.uid == uid }
+        }
+        return nil
     }
 
     /// Sends one tracked email. Returns nil on success, or the error text.
