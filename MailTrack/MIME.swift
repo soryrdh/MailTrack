@@ -5,7 +5,7 @@ import Foundation
 enum MIME {
     // MARK: Outgoing
 
-    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15) -> String {
+    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15, bold: Bool = false, italic: Bool = false) -> String {
         let fromHeader: String
         if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
             fromHeader = fromAddress
@@ -27,7 +27,10 @@ enum MIME {
         }
         let family = rawFamily.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : (allowed.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : allowed)
         let size = min(48, max(10, fontSize))
-        let html = "<!doctype html><html><body style=\"font-family:\(family);font-size:\(size)px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
+        var style = "font-family:\(family);font-size:\(size)px;line-height:1.45;color:#111"
+        if bold { style += ";font-weight:bold" }
+        if italic { style += ";font-style:italic" }
+        let html = "<!doctype html><html><body style=\"\(style)\"><div>\(htmlBody)</div>\(pixel)</body></html>"
         let htmlQP = qpEncode(html)
         let textQP = qpEncode(body)
 

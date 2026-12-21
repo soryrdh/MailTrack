@@ -490,6 +490,8 @@ struct ComposeView: View {
     @State private var alertText: String?
     @State private var fontName = "Default"
     @State private var fontSize = 15
+    @State private var isBold = false
+    @State private var isItalic = false
 
     private let maxTotalBytes = 20 * 1024 * 1024
     private let fontNames = ["Default", "Arial", "Georgia", "Times New Roman", "Courier New"]
@@ -529,6 +531,8 @@ struct ComposeView: View {
                             Text("\(size) pt").tag(size)
                         }
                     }
+                    Toggle("Bold", isOn: $isBold)
+                    Toggle("Italic", isOn: $isItalic)
                 } header: {
                     Text("Font")
                 } footer: {
@@ -595,13 +599,17 @@ struct ComposeView: View {
     /// Font shown in the Write box while you type.
     private var editorFont: Font {
         let size = CGFloat(fontSize)
+        var font: Font
         switch fontName {
-        case "Arial": return .custom("ArialMT", size: size)
-        case "Georgia": return .custom("Georgia", size: size)
-        case "Times New Roman": return .custom("TimesNewRomanPSMT", size: size)
-        case "Courier New": return .custom("CourierNewPSMT", size: size)
-        default: return .system(size: size)
+        case "Arial": font = .custom("ArialMT", size: size)
+        case "Georgia": font = .custom("Georgia", size: size)
+        case "Times New Roman": font = .custom("TimesNewRomanPSMT", size: size)
+        case "Courier New": font = .custom("CourierNewPSMT", size: size)
+        default: font = .system(size: size)
         }
+        if isBold { font = font.bold() }
+        if isItalic { font = font.italic() }
+        return font
     }
 
     /// The same font as a small CSS value for the HTML part of the mail.
@@ -669,7 +677,7 @@ struct ComposeView: View {
     private func send() {
         sending = true
         Task {
-            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments, fontFamily: cssFontFamily, fontSize: fontSize)
+            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments, fontFamily: cssFontFamily, fontSize: fontSize, bold: isBold, italic: isItalic)
             sending = false
             if let err = err {
                 alertText = err
@@ -680,6 +688,8 @@ struct ComposeView: View {
                 attachments = []
                 fontName = "Default"
                 fontSize = 15
+                isBold = false
+                isItalic = false
                 alertText = "Sent. When the receiver opens it, the open appears in the Opens tab and you get a notification."
             }
         }
