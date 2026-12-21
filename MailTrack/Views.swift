@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import PhotosUI
 import UniformTypeIdentifiers
 
 /// Resigns the first responder so any open keyboard closes.
@@ -487,8 +486,6 @@ struct ComposeView: View {
     @State private var bodyText: String
     @State private var attachments: [MailAttachment] = []
     @State private var pickFiles = false
-    @State private var photoItems: [PhotosPickerItem] = []
-    @State private var addingPhotos = false
     @State private var sending = false
     @State private var alertText: String?
     @State private var fontName = "Default"
@@ -558,15 +555,6 @@ struct ComposeView: View {
                     } label: {
                         Label("Add file", systemImage: "paperclip")
                     }
-                    PhotosPicker(selection: $photoItems, maxSelectionCount: 5, matching: .images) {
-                        Label("Add photo", systemImage: "photo")
-                    }
-                    if addingPhotos {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Adding photos…").font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
                 }
                 Section {
                     Button {
@@ -577,7 +565,7 @@ struct ComposeView: View {
                             Text(sending ? "Sending…" : "Send with open tracking")
                         }
                     }
-                    .disabled(sending || addingPhotos || to.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(sending || to.trimmingCharacters(in: .whitespaces).isEmpty)
                 } footer: {
                     Text("A tiny hidden image is added to the email. When the receiver opens it, the Opens tab and a notification show it. If the receiver's mail app blocks images, the open is not seen.")
                 }
@@ -597,12 +585,6 @@ struct ComposeView: View {
                 case .failure(let err):
                     alertText = err.localizedDescription
                 }
-            }
-            .onChange(of: photoItems) { _, items in
-                if items.isEmpty { return }
-                let picked = items
-                photoItems = []
-                addPhotos(picked)
             }
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -681,24 +663,6 @@ struct ComposeView: View {
         case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         case "zip": return "application/zip"
         default: return "application/octet-stream"
-        }
-    }
-
-    private func addPhotos(_ items: [PhotosPickerItem]) {
-        addingPhotos = true
-        Task {
-            var loaded: [MailAttachment] = []
-            for (i, item) in items.enumerated() {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
-                    let ext = mime.split(separator: "/").last.map { $0 == "jpeg" ? "jpg" : String($0) } ?? "jpg"
-                    loaded.append(MailAttachment(name: "photo-\(i + 1).\(ext)", mimeType: mime, data: data))
-                }
-            }
-            await MainActor.run {
-                for item in loaded { addAttachment(item) }
-                addingPhotos = false
-            }
         }
     }
 
