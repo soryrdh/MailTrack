@@ -171,6 +171,38 @@ final class IMAPSession {
         return MIME.parse(data)
     }
 
+    /// Saves a copy of a sent message in the given mailbox (IMAP APPEND).
+    func append(mailbox: String, message: String) throws {
+        guard let s = sock else { throw MailError.connection("Not connected.") }
+        let body = Data(message.utf8)
+        let tag = nextTag()
+        try s.write("\(tag) APPEND \(quote(mailbox)) (\\Seen) {\(body.count)}\r\n")
+        let cont = try s.readLine(timeout: 60)
+        if cont.hasPrefix(tag + " ") {
+            let rest = String(cont.dropFirst(tag.count + 1))
+            throw MailError.protocolError("The mail server did not accept the Sent copy: \(rest)")
+        }
+        if !cont.hasPrefix("+") {
+            throw MailError.protocolError("The mail server did not accept the Sent copy: \(cont)")
+        }
+        try s.write(body)
+        try s.write("\r\n")
+        let deadline = Date().addingTimeInterval(120)
+        while true {
+            let remaining = max(1, deadline.timeIntervalSinceNow)
+            let line = try s.readLine(timeout: remaining)
+            if line.hasPrefix(tag + " ") {
+                let rest = String(line.dropFirst(tag.count + 1))
+                let status = String(rest.prefix(while: { $0 != " " }))
+                if status != "OK" {
+                    throw MailError.protocolError("The mail server did not save the Sent copy: \(rest)")
+                }
+                return
+            }
+            if Date() > deadline { throw MailError.connection("The IMAP server took too long.") }
+        }
+    }
+
     /// Lists every mailbox name on the server.
     func listMailboxes() throws -> [String] {
         let lines = try send("LIST \"\" \"*\"")
@@ -276,6 +308,17 @@ enum MailService {
         try s.login(email: acc.email, password: password)
         let box = s.sentMailbox()
         return (box, try s.fetchSummaries(mailbox: box, limit: 100))
+    }
+
+    /// Saves the raw sent message in the account's Sent mailbox and returns that mailbox name.
+    static func appendSent(_ acc: Account, password: String, message: String) throws -> String {
+        let s = IMAPSession(host: acc.imapHost, port: acc.imapPort)
+        try s.open()
+        defer { s.close() }
+        try s.login(email: acc.email, password: password)
+        let box = s.sentMailbox()
+        try s.append(mailbox: box, message: message)
+        return box
     }
 
     static func deleteMessage(_ acc: Account, password: String, uid: Int, mailbox: String) throws {

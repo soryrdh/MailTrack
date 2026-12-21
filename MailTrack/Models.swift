@@ -82,6 +82,12 @@ struct MailBody {
     let text: String
 }
 
+struct MailAttachment {
+    let name: String
+    let mimeType: String
+    let data: Data
+}
+
 struct MailTarget: Hashable {
     let uid: Int
     let mailbox: String

@@ -233,7 +233,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Sends one tracked email. Returns nil on success, or the error text.
-    func send(to rawTo: String, subject: String, body: String) async -> String? {
+    func send(to rawTo: String, subject: String, body: String, attachments: [MailAttachment] = []) async -> String? {
         guard let acc = account, let pw = password else { return "Sign in first." }
         let recipients = rawTo
             .split(whereSeparator: { ",;".contains($0) })
@@ -241,9 +241,10 @@ final class AppModel: ObservableObject {
             .filter { !$0.isEmpty }
         guard !recipients.isEmpty else { return "Add at least one recipient." }
         let id = AppModel.randomID()
+        let message: String
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, trackingID: id)
+            message = try await Task.detached(priority: .userInitiated) { () -> String in
+                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, trackingID: id, attachments: attachments)
             }.value
         } catch {
             return error.localizedDescription
@@ -261,11 +262,22 @@ final class AppModel: ObservableObject {
         } catch {
             errorMessage = "Sent, but the tracker did not record it: \(error.localizedDescription)"
         }
-        // Show the new mail in Sent at once. Some servers save the copy a moment later, so try twice.
+        // Show the new mail in Sent at once. Some servers save the copy a moment later.
         await loadSent(force: true)
         if sentMatch(subject: mail.subject, to: mail.to, near: mail.date) == nil {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await loadSent(force: true)
+        }
+        // If the server did not save a copy, the app saves it in the Sent folder itself.
+        if sentMatch(subject: mail.subject, to: mail.to, near: mail.date) == nil {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    _ = try MailService.appendSent(acc, password: pw, message: message)
+                }.value
+                await loadSent(force: true)
+            } catch {
+                errorMessage = "Sent, but the copy could not be saved in the Sent folder: \(error.localizedDescription)"
+            }
         }
         return nil
     }

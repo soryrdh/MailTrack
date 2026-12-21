@@ -112,7 +112,7 @@ final class SMTPSession {
 }
 
 enum SMTP {
-    static func send(account: Account, password: String, to: [String], subject: String, body: String, trackingID: String) throws {
+    static func send(account: Account, password: String, to: [String], subject: String, body: String, trackingID: String, attachments: [MailAttachment] = []) throws -> String {
         let message = MIME.buildMessage(
             fromName: account.displayName,
             fromAddress: account.email,
@@ -120,7 +120,8 @@ enum SMTP {
             subject: subject,
             body: body,
             trackingID: trackingID,
-            trackerBase: account.trackerURL
+            trackerBase: account.trackerURL,
+            attachments: attachments
         )
         let s = SMTPSession(host: account.smtpHost, port: account.smtpPort, startTLS: account.smtpStartTLS)
         try s.connect()
@@ -128,6 +129,7 @@ enum SMTP {
         let caps = try s.hello(helo: heloName(account))
         try s.login(user: account.email, password: password, caps: caps)
         try s.send(from: account.email, to: to, message: message)
+        return message
     }
 
     static func test(account: Account, password: String, timeout: TimeInterval = 30) throws {

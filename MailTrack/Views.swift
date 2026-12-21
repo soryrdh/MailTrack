@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 /// Resigns the first responder so any open keyboard closes.
 private func dismissKeyboard() {
@@ -483,8 +485,14 @@ struct ComposeView: View {
     @State private var to: String
     @State private var subject: String
     @State private var bodyText: String
+    @State private var attachments: [MailAttachment] = []
+    @State private var pickFiles = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var addingPhotos = false
     @State private var sending = false
     @State private var alertText: String?
+
+    private let maxTotalBytes = 20 * 1024 * 1024
 
     init(to: String = "", subject: String = "", bodyText: String = "") {
         _to = State(initialValue: to)
@@ -508,6 +516,37 @@ struct ComposeView: View {
                     TextEditor(text: $bodyText)
                         .frame(minHeight: 220)
                 }
+                Section("Attachments") {
+                    ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.subheadline).lineLimit(1)
+                                Text(sizeText(item.data.count)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                if index < attachments.count { attachments.remove(at: index) }
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Button {
+                        pickFiles = true
+                    } label: {
+                        Label("Add file", systemImage: "paperclip")
+                    }
+                    PhotosPicker(selection: $photoItems, maxSelectionCount: 5, matching: .images) {
+                        Label("Add photo", systemImage: "photo")
+                    }
+                    if addingPhotos {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Adding photos…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section {
                     Button {
                         send()
@@ -517,7 +556,7 @@ struct ComposeView: View {
                             Text(sending ? "Sending…" : "Send with open tracking")
                         }
                     }
-                    .disabled(sending || to.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(sending || addingPhotos || to.trimmingCharacters(in: .whitespaces).isEmpty)
                 } footer: {
                     Text("A tiny hidden image is added to the email. When the receiver opens it, the Opens tab and a notification show it. If the receiver's mail app blocks images, the open is not seen.")
                 }
@@ -530,8 +569,69 @@ struct ComposeView: View {
                     Button("Done") { dismissKeyboard() }
                 }
             }
+            .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    addFiles(urls)
+                case .failure(let err):
+                    alertText = err.localizedDescription
+                }
+            }
+            .onChange(of: photoItems) { _, items in
+                if items.isEmpty { return }
+                let picked = items
+                photoItems = []
+                addPhotos(picked)
+            }
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
+            }
+        }
+    }
+
+    private func sizeText(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1f MB", Double(n) / 1_000_000) }
+        if n >= 1_000 { return "\(n / 1_000) KB" }
+        return "\(n) bytes"
+    }
+
+    private func addAttachment(_ item: MailAttachment) {
+        let total = attachments.reduce(0) { $0 + $1.data.count } + item.data.count
+        if total > maxTotalBytes {
+            alertText = "Attachments are too big. The total limit is 20 MB."
+            return
+        }
+        attachments.append(item)
+    }
+
+    private func addFiles(_ urls: [URL]) {
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                addAttachment(MailAttachment(name: url.lastPathComponent, mimeType: mime, data: data))
+            } catch {
+                alertText = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func addPhotos(_ items: [PhotosPickerItem]) {
+        addingPhotos = true
+        Task {
+            var loaded: [MailAttachment] = []
+            for (i, item) in items.enumerated() {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    let mime = item.supportedContentTypes.first?.preferredMIMEType ?? "image/jpeg"
+                    let ext = mime.split(separator: "/").last.map { $0 == "jpeg" ? "jpg" : String($0) } ?? "jpg"
+                    loaded.append(MailAttachment(name: "photo-\(i + 1).\(ext)", mimeType: mime, data: data))
+                }
+            }
+            await MainActor.run {
+                for item in loaded { addAttachment(item) }
+                addingPhotos = false
             }
         }
     }
@@ -539,7 +639,7 @@ struct ComposeView: View {
     private func send() {
         sending = true
         Task {
-            let err = await model.send(to: to, subject: subject, body: bodyText)
+            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments)
             sending = false
             if let err = err {
                 alertText = err
@@ -547,6 +647,7 @@ struct ComposeView: View {
                 to = ""
                 subject = ""
                 bodyText = ""
+                attachments = []
                 alertText = "Sent. When the receiver opens it, the open appears in the Opens tab and you get a notification."
             }
         }

@@ -5,8 +5,7 @@ import Foundation
 enum MIME {
     // MARK: Outgoing
 
-    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String) -> String {
-        let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = []) -> String {
         let fromHeader: String
         if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
             fromHeader = fromAddress
@@ -15,8 +14,9 @@ enum MIME {
         }
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "mailtrack.local"
         let messageID = "<\(UUID().uuidString)@\(domain)>"
-        let textQP = qpEncode(body)
-        let htmlBody = escapeHTML(body).replacingOccurrences(of: "\n", with: "<br>\n")
+        let htmlBody = escapeHTML(body)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n", with: "<br>\n")
         let base = trackerBase.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let pixel = "<img src=\"\(base)/open/\(trackingID).gif\" width=\"1\" height=\"1\" alt=\"\" style=\"border:0;width:1px;height:1px;display:block\">"
         let html = "<!doctype html><html><body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
@@ -30,22 +30,54 @@ enum MIME {
         m += "Date: \(rfc2822(Date()))\r\n"
         m += "Message-ID: \(messageID)\r\n"
         m += "MIME-Version: 1.0\r\n"
-        m += "Content-Type: multipart/alternative; boundary=\"\(boundary)\"\r\n"
+        if attachments.isEmpty {
+            // One text/html part: no multipart boundary anywhere in the mail.
+            m += "Content-Type: text/html; charset=UTF-8\r\n"
+            m += "Content-Transfer-Encoding: quoted-printable\r\n"
+            m += "\r\n"
+            m += htmlQP
+            return m
+        }
+        let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        m += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n"
         m += "\r\n"
         m += "--\(boundary)\r\n"
-        m += "Content-Type: text/plain; charset=UTF-8\r\n"
-        m += "Content-Transfer-Encoding: quoted-printable\r\n"
-        m += "\r\n"
-        m += textQP
-        m += "\r\n--\(boundary)\r\n"
         m += "Content-Type: text/html; charset=UTF-8\r\n"
         m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
         m += htmlQP
+        for a in attachments {
+            let safe = asciiFileName(a.name)
+            m += "\r\n--\(boundary)\r\n"
+            m += "Content-Type: \(a.mimeType); name=\"\(safe)\"\r\n"
+            m += "Content-Transfer-Encoding: base64\r\n"
+            m += "Content-Disposition: attachment; \(dispositionName(a.name, safe))\r\n"
+            m += "\r\n"
+            m += base64Wrap(a.data)
+        }
         m += "\r\n--\(boundary)--\r\n"
         return m
     }
 
+    /// File name with only plain ASCII characters, safe inside a quoted header value.
+    private static func asciiFileName(_ s: String) -> String {
+        let clean = s.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\"", with: "'")
+        let out = clean.unicodeScalars.map { v -> String in
+            (v.value >= 32 && v.value < 127) ? String(v) : "_"
+        }
+        let joined = out.joined()
+        return joined.isEmpty ? "attachment" : joined
+    }
+
+    /// filename="..." for ASCII names; also RFC 2231 filename* when the name has other characters.
+    private static func dispositionName(_ raw: String, _ safe: String) -> String {
+        let ascii = raw.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
+        if ascii && raw == safe { return "filename=\"\(safe)\"" }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let enc = raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? safe
+        return "filename=\"\(safe)\"; filename*=UTF-8''\(enc)"
+    }
     static func base64Wrap(_ data: Data) -> String {
         let b64 = data.base64EncodedString()
         if b64.isEmpty { return "" }
