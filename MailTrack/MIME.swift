@@ -6,7 +6,7 @@ enum MIME {
     // MARK: Outgoing
 
     static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String) -> String {
-        let boundary = "=_mt_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let fromHeader: String
         if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
             fromHeader = fromAddress
@@ -15,12 +15,12 @@ enum MIME {
         }
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "mailtrack.local"
         let messageID = "<\(UUID().uuidString)@\(domain)>"
-        let textB64 = base64Wrap(Data(body.utf8))
+        let textQP = qpEncode(body)
         let htmlBody = escapeHTML(body).replacingOccurrences(of: "\n", with: "<br>\n")
         let base = trackerBase.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let pixel = "<img src=\"\(base)/open/\(trackingID).gif\" width=\"1\" height=\"1\" alt=\"\" style=\"border:0;width:1px;height:1px;display:block\">"
         let html = "<!doctype html><html><body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:#111\"><div>\(htmlBody)</div>\(pixel)</body></html>"
-        let htmlB64 = base64Wrap(Data(html.utf8))
+        let htmlQP = qpEncode(html)
 
         var m = ""
         m += "From: \(fromHeader)\r\n"
@@ -34,14 +34,14 @@ enum MIME {
         m += "\r\n"
         m += "--\(boundary)\r\n"
         m += "Content-Type: text/plain; charset=UTF-8\r\n"
-        m += "Content-Transfer-Encoding: base64\r\n"
+        m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
-        m += textB64
+        m += textQP
         m += "\r\n--\(boundary)\r\n"
         m += "Content-Type: text/html; charset=UTF-8\r\n"
-        m += "Content-Transfer-Encoding: base64\r\n"
+        m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
-        m += htmlB64
+        m += htmlQP
         m += "\r\n--\(boundary)--\r\n"
         return m
     }
@@ -57,6 +57,39 @@ enum MIME {
             i = j
         }
         return String(out.dropLast(2))
+    }
+
+    /// Quoted-printable (RFC 2045). Some mail apps, including Apple Mail with iCloud,
+    /// show base64 text bodies as garbage symbols. Quoted-printable text shows correctly.
+    static func qpEncode(_ s: String) -> String {
+        let unified = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var out: [String] = []
+        for line in unified.components(separatedBy: "\n") {
+            let bytes = Array(line.utf8)
+            var cur = ""
+            for (i, b) in bytes.enumerated() {
+                let last = i == bytes.count - 1
+                var piece: String
+                if b == 0x3D {
+                    piece = "=3D"
+                } else if b == 0x09 || b == 0x20 {
+                    piece = last ? String(format: "=%02X", b) : String(UnicodeScalar(b))
+                } else if b >= 0x21 && b <= 0x7E {
+                    piece = String(UnicodeScalar(b))
+                } else {
+                    piece = String(format: "=%02X", b)
+                }
+                if cur.count + piece.count > 75 {
+                    // A space or tab must not sit at the end of a soft-broken line.
+                    if piece == " " { piece = "=20" } else if piece == "\t" { piece = "=09" }
+                    out.append(cur + "=")
+                    cur = ""
+                }
+                cur += piece
+            }
+            out.append(cur)
+        }
+        return out.joined(separator: "\r\n")
     }
 
     static func encodeHeader(_ s: String) -> String {
