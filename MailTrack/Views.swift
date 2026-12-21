@@ -377,6 +377,7 @@ struct MessageView: View {
         }
         .sheet(isPresented: $showReply) {
             ComposeView(to: senderAddress, subject: replySubject, bodyText: replyBody)
+                .id(uid)
         }
         .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
             Button("OK", role: .cancel) {}
@@ -483,24 +484,18 @@ struct ComposeView: View {
 
     @State private var to: String
     @State private var subject: String
-    @State private var bodyText: String
+    @StateObject private var rich: RichTextModel
     @State private var attachments: [MailAttachment] = []
     @State private var pickFiles = false
     @State private var sending = false
     @State private var alertText: String?
-    @State private var fontName = "Default"
-    @State private var fontSize = 15
-    @State private var isBold = false
-    @State private var isItalic = false
 
     private let maxTotalBytes = 20 * 1024 * 1024
-    private let fontNames = ["Default", "Arial", "Georgia", "Times New Roman", "Courier New"]
-    private let fontSizes = [12, 14, 15, 18, 22, 28]
 
     init(to: String = "", subject: String = "", bodyText: String = "") {
         _to = State(initialValue: to)
         _subject = State(initialValue: subject)
-        _bodyText = State(initialValue: bodyText)
+        _rich = StateObject(wrappedValue: RichTextModel(text: bodyText))
     }
 
     var body: some View {
@@ -516,27 +511,26 @@ struct ComposeView: View {
                     TextField("Subject", text: $subject)
                 }
                 Section("Message") {
-                    TextEditor(text: $bodyText)
-                        .font(editorFont)
+                    RichTextEditor(model: rich)
                         .frame(minHeight: 220)
                 }
                 Section {
-                    Picker("Style", selection: $fontName) {
-                        ForEach(fontNames, id: \.self) { name in
-                            Text(name).tag(name)
+                    Picker("Style", selection: Binding(get: { rich.family }, set: { rich.applyFamily($0) })) {
+                        ForEach(MailFont.allCases, id: \.self) { f in
+                            Text(f.rawValue).tag(f)
                         }
                     }
-                    Picker("Size", selection: $fontSize) {
-                        ForEach(fontSizes, id: \.self) { size in
+                    Picker("Size", selection: Binding(get: { rich.size }, set: { rich.applySize($0) })) {
+                        ForEach(rich.sizes, id: \.self) { size in
                             Text("\(size) pt").tag(size)
                         }
                     }
-                    Toggle("Bold", isOn: $isBold)
-                    Toggle("Italic", isOn: $isItalic)
+                    Toggle("Bold", isOn: Binding(get: { rich.bold }, set: { rich.applyBold($0) }))
+                    Toggle("Italic", isOn: Binding(get: { rich.italic }, set: { rich.applyItalic($0) }))
                 } header: {
                     Text("Font")
                 } footer: {
-                    Text("The font style and size apply to the email text. A mail with an attachment is sent as plain text, so it has no font style.")
+                    Text("Highlight (select) the words you want to change, then choose a style, size, Bold or Italic. It changes only the highlighted words. With no words highlighted, it applies to the next words you type. A mail with an attachment is sent as plain text, so it has no font style.")
                 }
                 Section("Attachments") {
                     ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
@@ -596,33 +590,6 @@ struct ComposeView: View {
         }
     }
 
-    /// Font shown in the Write box while you type.
-    private var editorFont: Font {
-        let size = CGFloat(fontSize)
-        var font: Font
-        switch fontName {
-        case "Arial": font = .custom("ArialMT", size: size)
-        case "Georgia": font = .custom("Georgia", size: size)
-        case "Times New Roman": font = .custom("TimesNewRomanPSMT", size: size)
-        case "Courier New": font = .custom("CourierNewPSMT", size: size)
-        default: font = .system(size: size)
-        }
-        if isBold { font = font.bold() }
-        if isItalic { font = font.italic() }
-        return font
-    }
-
-    /// The same font as a small CSS value for the HTML part of the mail.
-    private var cssFontFamily: String {
-        switch fontName {
-        case "Arial": return "Arial,Helvetica,sans-serif"
-        case "Georgia": return "Georgia,'Times New Roman',serif"
-        case "Times New Roman": return "'Times New Roman',Times,serif"
-        case "Courier New": return "'Courier New',Courier,monospace"
-        default: return "-apple-system,Helvetica,Arial,sans-serif"
-        }
-    }
-
     private func sizeText(_ n: Int) -> String {
         if n >= 1_000_000 { return String(format: "%.1f MB", Double(n) / 1_000_000) }
         if n >= 1_000 { return "\(n / 1_000) KB" }
@@ -677,19 +644,15 @@ struct ComposeView: View {
     private func send() {
         sending = true
         Task {
-            let err = await model.send(to: to, subject: subject, body: bodyText, attachments: attachments, fontFamily: cssFontFamily, fontSize: fontSize, bold: isBold, italic: isItalic)
+            let err = await model.send(to: to, subject: subject, body: rich.plainText, bodyHTML: rich.htmlBody, attachments: attachments)
             sending = false
             if let err = err {
                 alertText = err
             } else {
                 to = ""
                 subject = ""
-                bodyText = ""
+                rich.reset()
                 attachments = []
-                fontName = "Default"
-                fontSize = 15
-                isBold = false
-                isItalic = false
                 alertText = "Sent. When the receiver opens it, the open appears in the Opens tab and you get a notification."
             }
         }

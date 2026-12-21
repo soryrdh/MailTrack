@@ -71,6 +71,7 @@ struct MailSummary: Identifiable, Hashable {
     let subject: String
     let date: Date
     let seen: Bool
+    var messageID: String? = nil
     var id: Int { uid }
 }
 

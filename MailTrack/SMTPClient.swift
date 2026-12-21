@@ -111,8 +111,16 @@ final class SMTPSession {
     }
 }
 
+/// The raw message that was sent and its Message-ID header value.
+struct SentMessage {
+    let text: String
+    let messageID: String
+}
+
 enum SMTP {
-    static func send(account: Account, password: String, to: [String], subject: String, body: String, trackingID: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15, bold: Bool = false, italic: Bool = false) throws -> String {
+    static func send(account: Account, password: String, to: [String], subject: String, body: String, bodyHTML: String? = nil, trackingID: String, attachments: [MailAttachment] = []) throws -> SentMessage {
+        let domain = account.email.split(separator: "@").last.map(String.init) ?? "mailtrack.local"
+        let messageID = "<\(UUID().uuidString)@\(domain)>"
         let message = MIME.buildMessage(
             fromName: account.displayName,
             fromAddress: account.email,
@@ -122,15 +130,13 @@ enum SMTP {
             trackingID: trackingID,
             trackerBase: account.trackerURL,
             attachments: attachments,
-            fontFamily: fontFamily,
-            fontSize: fontSize,
-            bold: bold,
-            italic: italic
+            richHTML: bodyHTML,
+            messageID: messageID
         )
         let s = try connectWithRetry(account: account, password: password)
         defer { s.close() }
         try s.send(from: account.email, to: to, message: message)
-        return message
+        return SentMessage(text: message, messageID: messageID)
     }
 
     /// Opens the SMTP connection and signs in. When port 465 does not answer in 20 s,

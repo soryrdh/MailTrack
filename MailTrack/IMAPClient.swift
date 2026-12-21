@@ -123,7 +123,7 @@ final class IMAPSession {
         if sel.exists == 0 { return [] }
         let next = sel.uidNext ?? sel.exists + 1
         let start = max(1, next - limit)
-        let lines = try send("UID FETCH \(start):* (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)])")
+        let lines = try send("UID FETCH \(start):* (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)])")
         var out: [MailSummary] = []
         for l in lines {
             guard l.text.range(of: #"^\* \d+ FETCH \("#, options: .regularExpression) != nil else { continue }
@@ -134,6 +134,7 @@ final class IMAPSession {
             let from = MIME.decodeHeader(headers["from"] ?? "")
             let to = MIME.decodeHeader(headers["to"] ?? "")
             let subject = MIME.decodeHeader(headers["subject"] ?? "")
+            let messageID = headers["message-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             var date = Date()
             if let d = MIME.parseDate(headers["date"] ?? "") {
                 date = d
@@ -146,7 +147,8 @@ final class IMAPSession {
                 to: to,
                 subject: subject.isEmpty ? "(no subject)" : subject,
                 date: date,
-                seen: seen
+                seen: seen,
+                messageID: messageID
             ))
         }
         return out.sorted { $0.uid > $1.uid }

@@ -5,7 +5,7 @@ import Foundation
 enum MIME {
     // MARK: Outgoing
 
-    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15, bold: Bool = false, italic: Bool = false) -> String {
+    static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], richHTML: String? = nil, messageID: String? = nil) -> String {
         let fromHeader: String
         if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
             fromHeader = fromAddress
@@ -13,23 +13,26 @@ enum MIME {
             fromHeader = "\(encodeHeader(fromName)) <\(fromAddress)>"
         }
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "mailtrack.local"
-        let messageID = "<\(UUID().uuidString)@\(domain)>"
-        let htmlBody = escapeHTML(body)
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\n", with: "<br>\n")
+        let mid: String
+        if let given = messageID, !given.isEmpty {
+            mid = given
+        } else {
+            mid = "<\(UUID().uuidString)@\(domain)>"
+        }
+        // The Write screen formats the words the user highlighted. richHTML is
+        // that body with plain inline spans (family, size, bold, italic only).
+        // No colors, no extra images or links, so it adds no spam points.
+        let htmlBody: String
+        if let rich = richHTML, !rich.isEmpty {
+            htmlBody = rich
+        } else {
+            htmlBody = escapeHTML(body)
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\n", with: "<br>\n")
+        }
         let base = trackerBase.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let pixel = "<img src=\"\(base)/open/\(trackingID).gif\" width=\"1\" height=\"1\" alt=\"\" style=\"border:0;width:1px;height:1px;display:block\">"
-        // Font style and size are plain inline CSS on the body: family and size only.
-        // No color changes, no extra images or links, so they add no spam points.
-        let rawFamily = fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
-        let allowed = rawFamily.filter { ch in
-            ch.isLetter || ch.isNumber || ch == " " || ch == "," || ch == "-" || ch == "'"
-        }
-        let family = rawFamily.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : (allowed.isEmpty ? "-apple-system,Helvetica,Arial,sans-serif" : allowed)
-        let size = min(48, max(10, fontSize))
-        var style = "font-family:\(family);font-size:\(size)px;line-height:1.45;color:#111"
-        if bold { style += ";font-weight:bold" }
-        if italic { style += ";font-style:italic" }
+        let style = "font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:#111"
         let html = "<!doctype html><html><body style=\"\(style)\"><div>\(htmlBody)</div>\(pixel)</body></html>"
         let htmlQP = qpEncode(html)
         let textQP = qpEncode(body)
@@ -40,7 +43,7 @@ enum MIME {
         m += "Reply-To: \(fromAddress)\r\n"
         m += "Subject: \(encodeHeader(subject))\r\n"
         m += "Date: \(rfc2822(Date()))\r\n"
-        m += "Message-ID: \(messageID)\r\n"
+        m += "Message-ID: \(mid)\r\n"
         m += "MIME-Version: 1.0\r\n"
         if attachments.isEmpty {
             // One text/html part: no multipart boundary anywhere in the mail.

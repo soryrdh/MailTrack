@@ -233,7 +233,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Sends one tracked email. Returns nil on success, or the error text.
-    func send(to rawTo: String, subject: String, body: String, attachments: [MailAttachment] = [], fontFamily: String = "", fontSize: Int = 15, bold: Bool = false, italic: Bool = false) async -> String? {
+    func send(to rawTo: String, subject: String, body: String, bodyHTML: String? = nil, attachments: [MailAttachment] = []) async -> String? {
         guard let acc = account, let pw = password else { return "Sign in first." }
         let recipients = rawTo
             .split(whereSeparator: { ",;".contains($0) })
@@ -241,10 +241,10 @@ final class AppModel: ObservableObject {
             .filter { !$0.isEmpty }
         guard !recipients.isEmpty else { return "Add at least one recipient." }
         let id = AppModel.randomID()
-        let message: String
+        let sent: SentMessage
         do {
-            message = try await Task.detached(priority: .userInitiated) { () -> String in
-                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, trackingID: id, attachments: attachments, fontFamily: fontFamily, fontSize: fontSize, bold: bold, italic: italic)
+            sent = try await Task.detached(priority: .userInitiated) { () -> SentMessage in
+                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, bodyHTML: bodyHTML, trackingID: id, attachments: attachments)
             }.value
         } catch {
             return error.localizedDescription
@@ -259,12 +259,12 @@ final class AppModel: ObservableObject {
         addLocalSent(mail)
         // The mail is sent. The tracker call and the Sent folder sync run in the
         // background so the Write screen says Sent at once.
-        Task { await self.finishSent(acc: acc, password: pw, mail: mail, message: message) }
+        Task { await self.finishSent(acc: acc, password: pw, mail: mail, sent: sent) }
         return nil
     }
 
     /// Records the sent mail on the tracker and makes sure a copy is in the Sent folder.
-    private func finishSent(acc: Account, password pw: String, mail: TrackedMail, message: String) async {
+    private func finishSent(acc: Account, password pw: String, mail: TrackedMail, sent: SentMessage) async {
         do {
             try await TrackerClient.registerSent(base: acc.trackerURL, id: mail.id, to: mail.to, subject: mail.subject)
         } catch {
@@ -272,21 +272,37 @@ final class AppModel: ObservableObject {
         }
         // Show the new mail in Sent at once. Some servers save the copy a moment later.
         await loadSent(force: true)
-        if sentMatch(subject: mail.subject, to: mail.to, near: mail.date) == nil {
+        // Look for this exact mail by its Message-ID. Subject and recipient are not
+        // enough: a reply ("Re: ...") can match an older mail in the same thread, and
+        // then the new reply would never be saved in Sent.
+        if !sentHas(messageID: sent.messageID) {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await loadSent(force: true)
         }
         // If the server did not save a copy, the app saves it in the Sent folder itself.
-        if sentMatch(subject: mail.subject, to: mail.to, near: mail.date) == nil {
+        if !sentHas(messageID: sent.messageID) {
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    _ = try MailService.appendSent(acc, password: pw, message: message)
+                    _ = try MailService.appendSent(acc, password: pw, message: sent.text)
                 }.value
                 await loadSent(force: true)
             } catch {
                 errorMessage = "Sent, but the copy could not be saved in the Sent folder: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// True when the Sent folder holds a mail with this Message-ID.
+    private func sentHas(messageID: String) -> Bool {
+        let want = AppModel.normMessageID(messageID)
+        guard !want.isEmpty else { return false }
+        return sent.contains { AppModel.normMessageID($0.messageID ?? "") == want }
+    }
+
+    private static func normMessageID(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+            .lowercased()
     }
 
     /// Finds the sent copy of a tracked mail in the Sent folder, so a tap in Opens can open it.
