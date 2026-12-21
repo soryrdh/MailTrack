@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuickLook
 import UniformTypeIdentifiers
 
 /// Resigns the first responder so any open keyboard closes.
