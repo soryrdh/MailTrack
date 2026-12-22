@@ -655,7 +655,7 @@ struct ComposeView: View {
 
                     Divider()
 
-                    RichTextEditor(model: rich)
+                    RichTextEditor(model: rich, onFont: { showFont = true }, onAttach: { pickFiles = true }, onDone: { dismissKeyboard() })
                         .frame(minHeight: 260)
 
                     if !attachments.isEmpty {

@@ -212,6 +212,11 @@ final class RichTextModel: ObservableObject {
 /// The Write box: a UITextView that shows and keeps per-word font attributes.
 struct RichTextEditor: UIViewRepresentable {
     @ObservedObject var model: RichTextModel
+    /// Actions for the bar above the keyboard. A UIKit text view gets its own
+    /// input accessory view: SwiftUI's keyboard toolbar does not attach to it.
+    var onFont: () -> Void = {}
+    var onAttach: () -> Void = {}
+    var onDone: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -231,17 +236,46 @@ struct RichTextEditor: UIViewRepresentable {
         tv.keyboardAppearance = .default
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
         tv.autocapitalizationType = .sentences
+        context.coordinator.onFont = onFont
+        context.coordinator.onAttach = onAttach
+        context.coordinator.onDone = onDone
+        tv.inputAccessoryView = context.coordinator.makeBar()
         model.textView = tv
         return tv
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         if model.textView !== uiView { model.textView = uiView }
+        context.coordinator.onFont = onFont
+        context.coordinator.onAttach = onAttach
+        context.coordinator.onDone = onDone
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         let model: RichTextModel
+        var onFont: () -> Void = {}
+        var onAttach: () -> Void = {}
+        var onDone: () -> Void = {}
+
         init(model: RichTextModel) { self.model = model }
+
+        /// Same as the Apple Mail bar: Aa, paperclip, then Done on the right.
+        func makeBar() -> UIToolbar {
+            let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+            let aa = UIBarButtonItem(title: "Aa", style: .plain, target: self, action: #selector(tapFont))
+            aa.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 19, weight: .medium)], for: .normal)
+            let clip = UIBarButtonItem(image: UIImage(systemName: "paperclip"), style: .plain, target: self, action: #selector(tapAttach))
+            let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
+            let done = UIBarButtonItem(title: "Done", style: .plain, target: self, action: #selector(tapDone))
+            bar.items = [aa, clip, flex, done]
+            bar.autoresizingMask = [.flexibleWidth]
+            bar.sizeToFit()
+            return bar
+        }
+
+        @objc func tapFont() { onFont() }
+        @objc func tapAttach() { onAttach() }
+        @objc func tapDone() { onDone() }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             model.syncFromSelection()
