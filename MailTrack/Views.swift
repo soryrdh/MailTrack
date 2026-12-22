@@ -400,7 +400,7 @@ struct MessageView: View {
             }
         }
         .sheet(isPresented: $showReply) {
-            ComposeView(to: senderAddress, subject: replySubject, bodyText: replyBody)
+            ComposeView(to: senderAddress, subject: replySubject, bodyText: replyBody, showClose: true)
                 .id(uid)
         }
         .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
@@ -542,6 +542,7 @@ struct SentView: View {
 
 struct ComposeView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
 
     @State private var to: String
     @State private var subject: String
@@ -549,114 +550,165 @@ struct ComposeView: View {
     @State private var attachments: [MailAttachment] = []
     @State private var pickFiles = false
     @State private var sending = false
+    @State private var showFont = false
     @State private var alertText: String?
     @FocusState private var toFocused: Bool
 
+    /// True when this screen is a reply sheet: the X closes the sheet.
+    /// On the Write tab the X clears the draft instead.
+    private let showClose: Bool
+
     private let maxTotalBytes = 20 * 1024 * 1024
 
-    init(to: String = "", subject: String = "", bodyText: String = "") {
+    init(to: String = "", subject: String = "", bodyText: String = "", showClose: Bool = false) {
         _to = State(initialValue: to)
         _subject = State(initialValue: subject)
         _rich = StateObject(wrappedValue: RichTextModel(text: bodyText))
+        self.showClose = showClose
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("To") {
-                    TextField("name@company.com (separate with commas)", text: $to)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($toFocused)
-                    // Addresses the user sent to before, filtered by what is typed.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Top bar: X on the left, blue send button with an up arrow on the right.
+                    HStack {
+                        Button {
+                            closeCompose()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(Color(.secondarySystemFill)))
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        Button {
+                            send()
+                        } label: {
+                            ZStack {
+                                Circle().fill(canSend ? Color.blue : Color.blue.opacity(0.4))
+                                if sending {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 38, height: 38)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
+                    }
+                    .padding(.top, 4)
+
+                    // Subject is the big title, like Apple Mail.
+                    TextField("Subject", text: $subject)
+                        .font(.largeTitle.bold())
+                        .lineLimit(2)
+
+                    Divider()
+
+                    // To line, with the saved addresses dropping down under it.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("To:")
+                            .foregroundStyle(.secondary)
+                        TextField("Name or email", text: $to)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($toFocused)
+                    }
+                    .font(.subheadline)
                     let picks = recipientSuggestions
                     if !picks.isEmpty {
-                        ForEach(picks, id: \.self) { addr in
-                            Button {
-                                pickRecipient(addr)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .foregroundStyle(.secondary)
-                                    Text(addr)
-                                        .lineLimit(1)
-                                    Spacer()
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(picks, id: \.self) { addr in
+                                Button {
+                                    pickRecipient(addr)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .foregroundStyle(.secondary)
+                                        Text(addr).lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .font(.subheadline)
+                                    .padding(.vertical, 9)
+                                    .padding(.horizontal, 10)
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                if addr != picks.last { Divider().padding(.leading, 10) }
                             }
-                            .buttonStyle(.plain)
                         }
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
                     }
-                }
-                Section("Subject") {
-                    TextField("Subject", text: $subject)
-                }
-                Section("Message") {
+
+                    Divider()
+
+                    Text("From: \(model.account?.email ?? "")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    Divider()
+
                     RichTextEditor(model: rich)
-                        .frame(minHeight: 220)
-                }
-                Section {
-                    Picker("Style", selection: Binding(get: { rich.family }, set: { rich.applyFamily($0) })) {
-                        ForEach(MailFont.allCases, id: \.self) { f in
-                            Text(f.rawValue).tag(f)
-                        }
-                    }
-                    Picker("Size", selection: Binding(get: { rich.size }, set: { rich.applySize($0) })) {
-                        ForEach(rich.sizes, id: \.self) { size in
-                            Text("\(size) pt").tag(size)
-                        }
-                    }
-                    Toggle("Bold", isOn: Binding(get: { rich.bold }, set: { rich.applyBold($0) }))
-                    Toggle("Italic", isOn: Binding(get: { rich.italic }, set: { rich.applyItalic($0) }))
-                } header: {
-                    Text("Font")
-                } footer: {
-                    Text("Highlight (select) the words you want to change, then choose a style, size, Bold or Italic. It changes only the highlighted words. With no words highlighted, it applies to the next words you type. A mail with an attachment is sent as plain text, so it has no font style.")
-                }
-                Section("Attachments") {
-                    ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).font(.subheadline).lineLimit(1)
-                                Text(sizeText(item.data.count)).font(.caption).foregroundStyle(.secondary)
+                        .frame(minHeight: 260)
+
+                    if !attachments.isEmpty {
+                        ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
+                            HStack {
+                                Image(systemName: "paperclip").foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name).font(.subheadline).lineLimit(1)
+                                    Text(sizeText(item.data.count)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    if index < attachments.count { attachments.remove(at: index) }
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
                             }
-                            Spacer()
-                            Button(role: .destructive) {
-                                if index < attachments.count { attachments.remove(at: index) }
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.borderless)
                         }
                     }
+
                     Button {
                         pickFiles = true
                     } label: {
                         Label("Add file", systemImage: "paperclip")
                     }
+                    .font(.subheadline)
                 }
-                Section {
-                    Button {
-                        send()
-                    } label: {
-                        HStack {
-                            if sending { ProgressView() }
-                            Text(sending ? "Sending…" : "Send with open tracking")
-                        }
-                    }
-                    .disabled(sending || to.trimmingCharacters(in: .whitespaces).isEmpty)
-                } footer: {
-                    Text("A tiny hidden image is added to the email. When the receiver opens it, the Opens tab and a notification show it. If the receiver's mail app blocks images, the open is not seen.")
-                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationTitle("Write")
             .scrollDismissesKeyboard(.immediately)
+            .toolbar(.hidden, for: .navigationBar)
+            // The bar above the keyboard, like Apple Mail: font, attach, close keyboard.
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
+                    Button {
+                        showFont = true
+                    } label: {
+                        Text("Aa").font(.system(size: 19, weight: .medium))
+                    }
+                    Button {
+                        pickFiles = true
+                    } label: {
+                        Image(systemName: "paperclip")
+                    }
                     Spacer()
                     Button("Done") { dismissKeyboard() }
                 }
+            }
+            .sheet(isPresented: $showFont) {
+                FontSheet(rich: rich)
             }
             .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 switch result {
@@ -669,6 +721,24 @@ struct ComposeView: View {
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
             }
+        }
+    }
+
+    /// Send is allowed when there is at least one recipient and no send is running.
+    private var canSend: Bool {
+        !sending && !to.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// X: close the reply sheet, or clear the draft on the Write tab.
+    private func closeCompose() {
+        if showClose {
+            dismiss()
+        } else {
+            to = ""
+            subject = ""
+            rich.reset()
+            attachments = []
+            dismissKeyboard()
         }
     }
 
@@ -771,6 +841,43 @@ struct ComposeView: View {
                 alertText = "Sent. When the receiver opens it, the open appears in the Opens tab and you get a notification."
             }
         }
+    }
+}
+
+/// Font options for the Write screen: shown as a sheet from the Aa button.
+struct FontSheet: View {
+    @ObservedObject var rich: RichTextModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Style", selection: Binding(get: { rich.family }, set: { rich.applyFamily($0) })) {
+                        ForEach(MailFont.allCases, id: \.self) { f in
+                            Text(f.rawValue).tag(f)
+                        }
+                    }
+                    Picker("Size", selection: Binding(get: { rich.size }, set: { rich.applySize($0) })) {
+                        ForEach(rich.sizes, id: \.self) { size in
+                            Text("\(size) pt").tag(size)
+                        }
+                    }
+                    Toggle("Bold", isOn: Binding(get: { rich.bold }, set: { rich.applyBold($0) }))
+                    Toggle("Italic", isOn: Binding(get: { rich.italic }, set: { rich.applyItalic($0) }))
+                } footer: {
+                    Text("Highlight (select) the words you want to change, then choose a style, size, Bold or Italic. It changes only the highlighted words. With no words highlighted, it applies to the next words you type. A mail with an attachment is sent as plain text, so it has no font style.")
+                }
+            }
+            .navigationTitle("Font")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
