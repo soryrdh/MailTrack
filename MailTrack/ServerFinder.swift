@@ -29,7 +29,7 @@ enum ServerFinder {
 
         do {
             _ = try await Task.detached(priority: .userInitiated) {
-                try MailService.testInbox(test, password: password, timeout: 15)
+                try MailService.testInbox(test, password: password, timeout: 45)
             }.value
             log("Incoming mail (IMAP)", imapLabel, ok: true, "OK")
         } catch {
@@ -42,7 +42,7 @@ enum ServerFinder {
 
         do {
             try await Task.detached(priority: .userInitiated) {
-                try SMTP.test(account: test, password: password, timeout: 15)
+                try SMTP.test(account: test, password: password, timeout: 45)
             }.value
             log("Outgoing mail (SMTP)", smtpLabel, ok: true, "OK")
             log("Result", "", ok: true, "Signed in. IMAP \(imapLabel); SMTP \(smtpLabel)")

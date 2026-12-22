@@ -21,7 +21,7 @@ final class LineSocket {
     private var buffer = Data()
     private var closed = false
 
-    init(host: String, port: Int, implicitTLS: Bool, timeout: TimeInterval = 30) throws {
+    init(host: String, port: Int, implicitTLS: Bool, timeout: TimeInterval = 45) throws {
         var readStream: Unmanaged<CFReadStream>?
         var writeStream: Unmanaged<CFWriteStream>?
         CFStreamCreatePairWithSocketToHost(nil, host as CFString, UInt32(port), &readStream, &writeStream)
@@ -81,7 +81,7 @@ final class LineSocket {
     func write(_ data: Data) throws {
         var offset = 0
         let bytes = [UInt8](data)
-        let deadline = Date().addingTimeInterval(120)
+        let deadline = Date().addingTimeInterval(300)
         while offset < bytes.count {
             if Date() > deadline {
                 throw MailError.connection("The server stopped taking data.")
@@ -134,11 +134,11 @@ final class LineSocket {
         }
     }
 
-    func readLine(timeout: TimeInterval = 60) throws -> String {
+    func readLine(timeout: TimeInterval = 180) throws -> String {
         try readLineData(timeout: timeout).asText
     }
 
-    func readLineData(timeout: TimeInterval = 60) throws -> Data {
+    func readLineData(timeout: TimeInterval = 180) throws -> Data {
         let marker = Data([0x0D, 0x0A])
         let deadline = Date().addingTimeInterval(timeout)
         while true {
@@ -155,7 +155,7 @@ final class LineSocket {
         }
     }
 
-    func readExact(_ count: Int, timeout: TimeInterval = 120) throws -> Data {
+    func readExact(_ count: Int, timeout: TimeInterval = 300) throws -> Data {
         let deadline = Date().addingTimeInterval(timeout)
         while buffer.count < count {
             let remaining = deadline.timeIntervalSinceNow

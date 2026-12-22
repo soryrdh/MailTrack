@@ -7,10 +7,19 @@ enum MIME {
 
     static func buildMessage(fromName: String, fromAddress: String, to: [String], subject: String, body: String, trackingID: String, trackerBase: String, attachments: [MailAttachment] = [], richHTML: String? = nil, messageID: String? = nil) -> String {
         let fromHeader: String
-        if fromName.trimmingCharacters(in: .whitespaces).isEmpty {
+        let cleanName = fromName.trimmingCharacters(in: .whitespaces)
+        if cleanName.isEmpty {
             fromHeader = fromAddress
         } else {
-            fromHeader = "\(encodeHeader(fromName)) <\(fromAddress)>"
+            let ascii = cleanName.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
+            if ascii {
+                // A display name with a comma, bracket or dot must be quoted.
+                let safe = cleanName.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "'")
+                let simple = safe.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || " ._-'".unicodeScalars.contains($0) }
+                fromHeader = (simple ? safe : "\"\(safe)\"") + " <\(fromAddress)>"
+            } else {
+                fromHeader = "\(encodeHeader(cleanName)) <\(fromAddress)>"
+            }
         }
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "mailtrack.local"
         let mid: String
@@ -37,47 +46,50 @@ enum MIME {
         let htmlQP = qpEncode(html)
         let textQP = qpEncode(body)
 
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subjectText = cleanSubject.isEmpty ? "(no subject)" : cleanSubject
         var m = ""
         m += "From: \(fromHeader)\r\n"
         m += "To: \(to.joined(separator: ", "))\r\n"
         m += "Reply-To: \(fromAddress)\r\n"
-        m += "Subject: \(encodeHeader(subject))\r\n"
+        m += "Subject: \(encodeHeader(subjectText))\r\n"
         m += "Date: \(rfc2822(Date()))\r\n"
         m += "Message-ID: \(mid)\r\n"
         m += "MIME-Version: 1.0\r\n"
         if attachments.isEmpty {
-            // Spam filters score an HTML-only mail (no text/plain part). Send a
-            // standard multipart/alternative: the same text as plain text, then
-            // the HTML with the tracking pixel. Mail clients show the HTML part.
-            let altBoundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-            m += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n"
-            m += "\r\n"
-            m += "--\(altBoundary)\r\n"
-            m += "Content-Type: text/plain; charset=UTF-8\r\n"
-            m += "Content-Transfer-Encoding: quoted-printable\r\n"
-            m += "\r\n"
-            m += textQP + "\r\n"
-            m += "--\(altBoundary)\r\n"
+            // One text/html part. With no multipart boundary there is no
+            // "--mt-..." line anywhere in the mail, so nothing like that can
+            // show in the message. The HTML has the text as plain words (no
+            // links, no colours, no hidden text) and the tracking pixel.
             m += "Content-Type: text/html; charset=UTF-8\r\n"
             m += "Content-Transfer-Encoding: quoted-printable\r\n"
             m += "\r\n"
-            m += htmlQP + "\r\n"
-            m += "--\(altBoundary)--\r\n"
+            m += htmlQP
             return m
         }
-        // Mail with an attachment is plain text only. A hidden 1x1 image (the
-        // tracking pixel) in an HTML part next to an attachment is a spam signal
-        // (SpamAssassin HTML_IMAGE_ONLY, MPART_ALT_DIFF; iCloud junk filter), so
-        // attachment mail has no HTML part and no pixel: one text/plain body part
-        // inside multipart/mixed, then the files.
-        let boundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        // Mail with an attachment: the standard multipart/mixed layout that
+        // every mail app sends. The first part is multipart/alternative (the
+        // text, then the HTML with the tracking pixel) so the pixel tracks the
+        // open and the mail still has a plain-text part (no HTML-only spam
+        // score); the files follow it.
+        let altBoundary = "----=_Part_text_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let boundary = "----=_Part_mixed_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         m += "Content-Type: multipart/mixed; boundary=\"\(boundary)\"\r\n"
         m += "\r\n"
         m += "--\(boundary)\r\n"
+        m += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n"
+        m += "\r\n"
+        m += "--\(altBoundary)\r\n"
         m += "Content-Type: text/plain; charset=UTF-8\r\n"
         m += "Content-Transfer-Encoding: quoted-printable\r\n"
         m += "\r\n"
-        m += textQP
+        m += textQP + "\r\n"
+        m += "--\(altBoundary)\r\n"
+        m += "Content-Type: text/html; charset=UTF-8\r\n"
+        m += "Content-Transfer-Encoding: quoted-printable\r\n"
+        m += "\r\n"
+        m += htmlQP + "\r\n"
+        m += "--\(altBoundary)--\r\n"
         for a in attachments {
             let safe = asciiFileName(a.name)
             m += "\r\n--\(boundary)\r\n"

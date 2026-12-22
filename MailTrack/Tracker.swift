@@ -2,6 +2,8 @@ import Foundation
 
 struct OpensResponse: Codable {
     let mails: [TrackedMail]
+    /// Opens for mail ids the app sent, but that are not stored under this device.
+    let orphans: [String: [TrackedOpen]]?
 }
 
 /// Talks to the MailTrack tracker Worker (mailtrack/worker in this folder).
@@ -17,7 +19,7 @@ enum TrackerClient {
         return v
     }
 
-    static func registerSent(base: String, id: String, to: String, subject: String) async throws {
+    static func registerSent(base: String, id: String, to: String, subject: String, sentAt: Double) async throws {
         let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: clean + "/api/sent") else {
             throw MailError.connection("The tracker address is not valid.")
@@ -25,9 +27,9 @@ enum TrackerClient {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 20
+        req.timeoutInterval = 40
         req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "id": id, "device": deviceId, "to": to, "subject": subject,
+            "id": id, "device": deviceId, "to": to, "subject": subject, "sentAt": sentAt,
         ])
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -44,7 +46,7 @@ enum TrackerClient {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 20
+        req.timeoutInterval = 40
         req.httpBody = try JSONSerialization.data(withJSONObject: ["device": deviceId, "topic": topic])
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -52,21 +54,25 @@ enum TrackerClient {
         }
     }
 
-    static func fetchOpens(base: String) async throws -> [TrackedMail] {
+    static func fetchOpens(base: String, ids: [String] = []) async throws -> OpensResponse {
         let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard var comps = URLComponents(string: clean + "/api/opens") else {
             throw MailError.connection("The tracker address is not valid.")
         }
-        comps.queryItems = [URLQueryItem(name: "device", value: deviceId)]
+        var items = [URLQueryItem(name: "device", value: deviceId)]
+        if !ids.isEmpty {
+            items.append(URLQueryItem(name: "ids", value: ids.prefix(300).joined(separator: ",")))
+        }
+        comps.queryItems = items
         guard let url = comps.url else {
             throw MailError.connection("The tracker address is not valid.")
         }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 20
+        req.timeoutInterval = 40
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw MailError.connection("The tracker did not answer.")
         }
-        return try JSONDecoder().decode(OpensResponse.self, from: data).mails
+        return try JSONDecoder().decode(OpensResponse.self, from: data)
     }
 }

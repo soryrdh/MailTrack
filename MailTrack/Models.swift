@@ -108,5 +108,16 @@ struct TrackedMail: Codable, Identifiable, Hashable {
     let subject: String
     let sentAt: Double
     var opens: [TrackedOpen]
+    /// Message-ID of the sent mail, to find its copy in the Sent folder.
+    var messageID: String? = nil
     var date: Date { Date(timeIntervalSince1970: sentAt / 1000) }
+}
+
+/// A sent mail that the tracker did not confirm yet. Tried again later, in the
+/// background, until the tracker answers.
+struct PendingTrack: Codable {
+    let id: String
+    let to: String
+    let subject: String
+    let sentAt: Double
 }

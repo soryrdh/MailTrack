@@ -332,7 +332,8 @@ struct MessageView: View {
         let quoted = b.text.split(separator: "\n", omittingEmptySubsequences: false)
             .map { "> " + String($0) }
             .joined(separator: "\n")
-        return "\n\nOn \(AppModel.timeString(b.date)), \(b.from) wrote:\n\(quoted)"
+        // No blank lines at the top: the reply starts with the quote line.
+        return "On \(AppModel.timeString(b.date)), \(b.from) wrote:\n\(quoted)"
     }
 
     var body: some View {
@@ -550,7 +551,6 @@ struct ComposeView: View {
     @State private var attachments: [MailAttachment] = []
     @State private var pickFiles = false
     @State private var sending = false
-    @State private var showFont = false
     @State private var alertText: String?
     @FocusState private var toFocused: Bool
 
@@ -655,8 +655,16 @@ struct ComposeView: View {
 
                     Divider()
 
-                    RichTextEditor(model: rich, onFont: { showFont = true }, onAttach: { pickFiles = true }, onDone: { dismissKeyboard() })
-                        .frame(minHeight: 260)
+                    RichTextEditor(
+                        model: rich,
+                        onFamily: { rich.applyFamily($0) },
+                        onSize: { rich.applySize($0) },
+                        onBold: { rich.applyBold(!rich.bold) },
+                        onItalic: { rich.applyItalic(!rich.italic) },
+                        onAttach: { pickFiles = true },
+                        onDone: { dismissKeyboard() }
+                    )
+                    .frame(minHeight: 260)
 
                     if !attachments.isEmpty {
                         ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
@@ -684,14 +692,10 @@ struct ComposeView: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .toolbar(.hidden, for: .navigationBar)
-            // The bar above the keyboard, like Apple Mail: font, attach, close keyboard.
+            // Bar above the keyboard for the To and Subject fields. The message
+            // body has its own bar with all the font controls and the paperclip.
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
-                    Button {
-                        showFont = true
-                    } label: {
-                        Text("Aa").font(.system(size: 19, weight: .medium))
-                    }
                     Button {
                         pickFiles = true
                     } label: {
@@ -700,9 +704,6 @@ struct ComposeView: View {
                     Spacer()
                     Button("Done") { dismissKeyboard() }
                 }
-            }
-            .sheet(isPresented: $showFont) {
-                FontSheet(rich: rich)
             }
             .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 switch result {
@@ -838,43 +839,6 @@ struct ComposeView: View {
     }
 }
 
-/// Font options for the Write screen: shown as a sheet from the Aa button.
-struct FontSheet: View {
-    @ObservedObject var rich: RichTextModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("Style", selection: Binding(get: { rich.family }, set: { rich.applyFamily($0) })) {
-                        ForEach(MailFont.allCases, id: \.self) { f in
-                            Text(f.rawValue).tag(f)
-                        }
-                    }
-                    Picker("Size", selection: Binding(get: { rich.size }, set: { rich.applySize($0) })) {
-                        ForEach(rich.sizes, id: \.self) { size in
-                            Text("\(size) pt").tag(size)
-                        }
-                    }
-                    Toggle("Bold", isOn: Binding(get: { rich.bold }, set: { rich.applyBold($0) }))
-                    Toggle("Italic", isOn: Binding(get: { rich.italic }, set: { rich.applyItalic($0) }))
-                } footer: {
-                    Text("Highlight (select) the words you want to change, then choose a style, size, Bold or Italic. It changes only the highlighted words. With no words highlighted, it applies to the next words you type. A mail with an attachment is sent as plain text, so it has no font style.")
-                }
-            }
-            .navigationTitle("Font")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
 // MARK: - Opens
 
 struct TrackedView: View {
@@ -882,6 +846,7 @@ struct TrackedView: View {
     @State private var path = NavigationPath()
     @State private var alertText: String?
     @State private var opening: String?
+    @State private var localMail: LocalSentMail?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -951,6 +916,9 @@ struct TrackedView: View {
             .task {
                 await model.refreshTracker()
             }
+            .sheet(item: $localMail) { item in
+                LocalSentView(mail: item)
+            }
             .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
                 Button("OK", role: .cancel) {}
             }
@@ -964,8 +932,64 @@ struct TrackedView: View {
             opening = nil
             if let t = target {
                 path.append(t)
+            } else if let raw = model.localSentCopy(for: m) {
+                // The Sent folder copy is not there: show the copy this phone saved.
+                let body = MIME.parse(Data(raw.utf8))
+                localMail = LocalSentMail(
+                    id: m.id,
+                    subject: body.subject,
+                    to: body.to.isEmpty ? m.to : body.to,
+                    date: m.date,
+                    text: body.text,
+                    attachments: body.attachments
+                )
             } else {
-                alertText = "The sent copy of this email was not found in the Sent folder."
+                alertText = "The sent copy of this email was not found. It was sent from an older version of the app or from another device."
+            }
+        }
+    }
+}
+
+/// A sent mail shown from the copy on this phone, when the Sent folder copy is missing.
+struct LocalSentMail: Identifiable {
+    let id: String
+    let subject: String
+    let to: String
+    let date: Date
+    let text: String
+    let attachments: [MailAttachment]
+}
+
+struct LocalSentView: View {
+    @Environment(\.dismiss) private var dismiss
+    let mail: LocalSentMail
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(mail.subject).font(.title3).bold()
+                    Text("To: \(mail.to)").font(.caption).foregroundStyle(.secondary)
+                    Text(AppModel.timeString(mail.date)).font(.caption).foregroundStyle(.secondary)
+                    Divider()
+                    Text(mail.text).font(.body).textSelection(.enabled)
+                    if !mail.attachments.isEmpty {
+                        Divider()
+                        Text("Attachments (\(mail.attachments.count))").font(.headline)
+                        ForEach(Array(mail.attachments.enumerated()), id: \.offset) { _, item in
+                            Label(item.name, systemImage: "paperclip").font(.subheadline)
+                        }
+                    }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("Sent mail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }

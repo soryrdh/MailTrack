@@ -14,7 +14,7 @@ final class IMAPSession {
     private var sock: LineSocket?
     private var tagN = 0
 
-    init(host: String, port: Int, timeout: TimeInterval = 30) {
+    init(host: String, port: Int, timeout: TimeInterval = 45) {
         self.host = host
         self.port = port
         self.connectTimeout = timeout
@@ -62,7 +62,7 @@ final class IMAPSession {
         let tag = nextTag()
         try s.write("\(tag) \(command)\r\n")
         var lines: [IMAPLine] = []
-        let deadline = Date().addingTimeInterval(180)
+        let deadline = Date().addingTimeInterval(300)
         while true {
             let remaining = max(1, deadline.timeIntervalSinceNow)
             let lineText = try s.readLine(timeout: remaining)
@@ -274,7 +274,7 @@ final class IMAPSession {
 
 /// Entry points the app calls from a background task.
 enum MailService {
-    static func testInbox(_ acc: Account, password: String, timeout: TimeInterval = 30) throws -> Int {
+    static func testInbox(_ acc: Account, password: String, timeout: TimeInterval = 45) throws -> Int {
         let s = IMAPSession(host: acc.imapHost, port: acc.imapPort, timeout: timeout)
         try s.open()
         defer { s.close() }

@@ -7,12 +7,12 @@
 // there so the phone hears about the open even when the app is closed.
 //
 // Routes:
-//   POST /api/sent        {id, device, to, subject}        -> 200 {ok:true}
-//   GET  /open/<id>.gif   (tracking pixel)                 -> 1x1 GIF
-//   GET  /api/opens?device=<device>                        -> {mails:[...]}
-//   POST /api/push        {device, topic}                  -> 200 {ok:true}
-//   GET  /api/push?device=<device>                         -> {topic}
-//   GET  /api/health                                       -> {ok:true}
+//   POST /api/sent        {id, device, to, subject, sentAt?}   -> 200 {ok:true}
+//   GET  /open/<id>.gif   (tracking pixel)                     -> 1x1 GIF
+//   GET  /api/opens?device=<device>[&ids=<id>,<id>...]         -> {mails:[...], orphans:{id:[...]}}
+//   POST /api/push        {device, topic}                      -> 200 {ok:true}
+//   GET  /api/push?device=<device>                             -> {topic}
+//   GET  /api/health                                           -> {ok:true}
 
 const GIF = Uint8Array.from([
   0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
@@ -28,20 +28,29 @@ function json(body, status = 200) {
   });
 }
 
-async function ensureSchema(env) {
-  await env.DB.batch([
-    env.DB.prepare(
-      "CREATE TABLE IF NOT EXISTS mails (id TEXT PRIMARY KEY, device TEXT NOT NULL, to_addr TEXT NOT NULL, subject TEXT NOT NULL, sent_at INTEGER NOT NULL)"
-    ),
-    env.DB.prepare(
-      "CREATE TABLE IF NOT EXISTS opens (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id TEXT NOT NULL, at INTEGER NOT NULL, ua TEXT)"
-    ),
-    env.DB.prepare(
-      "CREATE TABLE IF NOT EXISTS devices (device TEXT PRIMARY KEY, push_topic TEXT NOT NULL)"
-    ),
-    env.DB.prepare("CREATE INDEX IF NOT EXISTS opens_mail ON opens(mail_id)"),
-    env.DB.prepare("CREATE INDEX IF NOT EXISTS mails_device ON mails(device)"),
-  ]);
+// The tables are made once per Worker instance, not on every request.
+let schemaPromise = null;
+function ensureSchema(env) {
+  if (!schemaPromise) {
+    schemaPromise = env.DB.batch([
+      env.DB.prepare(
+        "CREATE TABLE IF NOT EXISTS mails (id TEXT PRIMARY KEY, device TEXT NOT NULL, to_addr TEXT NOT NULL, subject TEXT NOT NULL, sent_at INTEGER NOT NULL)"
+      ),
+      env.DB.prepare(
+        "CREATE TABLE IF NOT EXISTS opens (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id TEXT NOT NULL, at INTEGER NOT NULL, ua TEXT)"
+      ),
+      env.DB.prepare(
+        "CREATE TABLE IF NOT EXISTS devices (device TEXT PRIMARY KEY, push_topic TEXT NOT NULL)"
+      ),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS opens_mail ON opens(mail_id)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS mails_device ON mails(device)"),
+    ]).catch((e) => {
+      // Try again on the next request after a failure.
+      schemaPromise = null;
+      throw e;
+    });
+  }
+  return schemaPromise;
 }
 
 async function pushOpen(env, mail) {
@@ -52,18 +61,36 @@ async function pushOpen(env, mail) {
     const topic = row && row.push_topic;
     if (!topic) return;
     const body = `"${mail.subject || "(no subject)"}" to ${mail.to_addr || "the recipient"} was opened.`;
-    await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
-      method: "POST",
-      headers: {
-        Title: "Email opened",
-        Tags: "eyes",
-        Priority: "default",
-      },
-      body,
-    });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10000);
+    try {
+      await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {
+        method: "POST",
+        headers: {
+          Title: "Email opened",
+          Tags: "eyes",
+          Priority: "default",
+        },
+        body,
+        signal: ctl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
     // A push failure must never stop the pixel.
   }
+}
+
+async function openRows(env, ids) {
+  if (!ids.length) return [];
+  const marks = ids.map(() => "?").join(",");
+  const res = await env.DB.prepare(
+    `SELECT mail_id, at, ua FROM opens WHERE mail_id IN (${marks}) ORDER BY at ASC`
+  )
+    .bind(...ids)
+    .all();
+  return res.results || [];
 }
 
 export default {
@@ -85,12 +112,16 @@ export default {
         const device = String(body.device || "").slice(0, 80);
         const to = String(body.to || "").slice(0, 320);
         const subject = String(body.subject || "").slice(0, 500);
+        const given = Number(body.sentAt);
+        const sentAt = Number.isFinite(given) && given > 1000000000000 ? Math.round(given) : Date.now();
         if (!id || !device) return json({ error: "id and device are required" }, 400);
         await ensureSchema(env);
         await env.DB.prepare(
-          "INSERT OR REPLACE INTO mails (id, device, to_addr, subject, sent_at) VALUES (?, ?, ?, ?, ?)"
+          "INSERT INTO mails (id, device, to_addr, subject, sent_at) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(id) DO UPDATE SET device = excluded.device, to_addr = excluded.to_addr, " +
+          "subject = excluded.subject, sent_at = excluded.sent_at"
         )
-          .bind(id, device, to, subject, Date.now())
+          .bind(id, device, to, subject, sentAt)
           .run();
         return json({ ok: true, id });
       }
@@ -114,7 +145,8 @@ export default {
           return json({ error: "topic must be 4-64 letters, numbers, - or _" }, 400);
         }
         await env.DB.prepare(
-          "INSERT OR REPLACE INTO devices (device, push_topic) VALUES (?, ?)"
+          "INSERT INTO devices (device, push_topic) VALUES (?, ?) " +
+          "ON CONFLICT(device) DO UPDATE SET push_topic = excluded.push_topic"
         )
           .bind(device, topic)
           .run();
@@ -143,7 +175,9 @@ export default {
             .bind(id)
             .first();
           if (mail) {
-            await pushOpen(env, mail);
+            // The alert runs after the pixel is sent, so a slow ntfy never
+            // delays the image the receiver's mail app waits for.
+            ctx.waitUntil(pushOpen(env, mail));
           }
         } catch {
           // Never fail the pixel: the receiver still gets a 1x1 image.
@@ -160,30 +194,42 @@ export default {
 
       if (request.method === "GET" && path === "/api/opens") {
         const device = url.searchParams.get("device") || "";
-        if (!device) return json({ error: "device is required" }, 400);
+        const ids = (url.searchParams.get("ids") || "")
+          .split(",")
+          .map((x) => x.replace(/[^a-zA-Z0-9_-]/g, ""))
+          .filter((x) => x.length > 0 && x.length <= 64)
+          .slice(0, 300);
+        if (!device && !ids.length) return json({ error: "device is required" }, 400);
         await ensureSchema(env);
-        const mails = await env.DB.prepare(
-          "SELECT id, to_addr, subject, sent_at FROM mails WHERE device = ? ORDER BY sent_at DESC LIMIT 200"
-        )
-          .bind(device)
-          .all();
-        const opens = await env.DB.prepare(
-          "SELECT o.mail_id, o.at, o.ua FROM opens o JOIN mails m ON m.id = o.mail_id WHERE m.device = ? ORDER BY o.at ASC"
-        )
-          .bind(device)
-          .all();
+        const mails = device
+          ? await env.DB.prepare(
+              "SELECT id, to_addr, subject, sent_at FROM mails WHERE device = ? ORDER BY sent_at DESC LIMIT 200"
+            )
+              .bind(device)
+              .all()
+          : { results: [] };
+        const rows = mails.results || [];
+        const known = new Set(rows.map((m) => m.id));
+        const allIds = Array.from(new Set([...known, ...ids]));
+        const opens = await openRows(env, allIds);
         const byMail = {};
-        for (const o of opens.results || []) {
+        for (const o of opens) {
           (byMail[o.mail_id] = byMail[o.mail_id] || []).push({ at: o.at, ua: o.ua || "" });
         }
-        const out = (mails.results || []).map((m) => ({
+        const out = rows.map((m) => ({
           id: m.id,
           to: m.to_addr,
           subject: m.subject,
           sentAt: m.sent_at,
           opens: byMail[m.id] || [],
         }));
-        return json({ mails: out });
+        // Opens for mails the app knows locally but that are not stored under
+        // this device (a sign-in on a new phone, or a late registration).
+        const orphans = {};
+        for (const id of ids) {
+          if (!known.has(id) && byMail[id] && byMail[id].length) orphans[id] = byMail[id];
+        }
+        return json({ mails: out, orphans });
       }
 
       return json({ error: "not found" }, 404);

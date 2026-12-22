@@ -8,14 +8,14 @@ final class SMTPSession {
     private let connectTimeout: TimeInterval
     private var sock: LineSocket?
 
-    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 20) {
+    init(host: String, port: Int, startTLS: Bool, timeout: TimeInterval = 45) {
         self.host = host
         self.port = port
         self.startTLS = startTLS
         self.connectTimeout = timeout
     }
 
-    private func reply(expected: [Int], _ what: String, timeout: TimeInterval = 60) throws -> String {
+    private func reply(expected: [Int], _ what: String, timeout: TimeInterval = 180) throws -> String {
         guard let s = sock else { throw MailError.connection("Not connected.") }
         var lines: [String] = []
         var code = 0
@@ -99,7 +99,7 @@ final class SMTPSession {
         }
         out += ".\r\n"
         try s.write(out)
-        _ = try reply(expected: [250], "message", timeout: 180)
+        _ = try reply(expected: [250], "message", timeout: 600)
     }
 
     func close() {
@@ -168,7 +168,7 @@ enum SMTP {
         throw lastError ?? MailError.connection("Could not connect to \(account.smtpHost).")
     }
 
-    static func test(account: Account, password: String, timeout: TimeInterval = 30) throws {
+    static func test(account: Account, password: String, timeout: TimeInterval = 45) throws {
         let s = SMTPSession(host: account.smtpHost, port: account.smtpPort, startTLS: account.smtpStartTLS, timeout: timeout)
         try s.connect()
         defer { s.close() }

@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     private var inboxFetchedAt = Date.distantPast
     private var sentFetchedAt = Date.distantPast
     private var baselineDone = false
+    private var pendingTrack: [PendingTrack] = []
 
     private init() {
         if let data = defaults.data(forKey: "MailTrack.account"),
@@ -41,6 +42,10 @@ final class AppModel: ObservableObject {
         }
         pushTopic = defaults.string(forKey: "MailTrack.pushTopic") ?? ""
         baselineDone = defaults.bool(forKey: "MailTrack.baselineDone")
+        if let data = defaults.data(forKey: "MailTrack.pendingTrack"),
+           let list = try? JSONDecoder().decode([PendingTrack].self, from: data) {
+            pendingTrack = list
+        }
         recipients = defaults.stringArray(forKey: "MailTrack.recipients") ?? []
         tracked = loadLocalSent().sorted { $0.sentAt > $1.sentAt }
         signInLog = SignInLog.load()
@@ -241,42 +246,91 @@ final class AppModel: ObservableObject {
     /// Sends one tracked email. Returns nil on success, or the error text.
     func send(to rawTo: String, subject: String, body: String, bodyHTML: String? = nil, attachments: [MailAttachment] = []) async -> String? {
         guard let acc = account, let pw = password else { return "Sign in first." }
-        let recipients = rawTo
-            .split(whereSeparator: { ",;".contains($0) })
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        // "Name <addr>@x.com" gives the plain address; "a@x.com, b@y.com" gives both.
+        let recipients = AppModel.emailAddresses(rawTo)
         guard !recipients.isEmpty else { return "Add at least one recipient." }
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = AppModel.randomID()
         let sent: SentMessage
         do {
             sent = try await Task.detached(priority: .userInitiated) { () -> SentMessage in
-                try SMTP.send(account: acc, password: pw, to: recipients, subject: subject, body: body, bodyHTML: bodyHTML, trackingID: id, attachments: attachments)
+                try SMTP.send(account: acc, password: pw, to: recipients, subject: cleanSubject, body: body, bodyHTML: bodyHTML, trackingID: id, attachments: attachments)
             }.value
         } catch {
             return error.localizedDescription
         }
+        // Keep a copy of the raw mail on the phone. Tapping the mail in Opens
+        // can then show it even when the Sent folder copy is missing or late.
+        if let data = sent.text.data(using: .utf8) {
+            try? data.write(to: AppModel.sentFileURL(id), options: .atomic)
+        }
         let mail = TrackedMail(
             id: id,
             to: recipients.joined(separator: ", "),
-            subject: subject.isEmpty ? "(no subject)" : subject,
+            subject: cleanSubject.isEmpty ? "(no subject)" : cleanSubject,
             sentAt: Date().timeIntervalSince1970 * 1000,
-            opens: []
+            opens: [],
+            messageID: sent.messageID
         )
         addLocalSent(mail)
         recordRecipients(recipients)
-        // The mail is sent. The tracker call and the Sent folder sync run in the
-        // background so the Write screen says Sent at once.
-        Task { await self.finishSent(acc: acc, password: pw, mail: mail, sent: sent) }
+        // Wait for the tracker to answer before the send finishes. If it still
+        // does not answer, the mail is queued and tried again in the background.
+        _ = await registerTrack(mail, attempts: 2)
+        // The Sent folder sync runs in the background.
+        Task { await self.finishSent(acc: acc, password: pw, sent: sent) }
         return nil
     }
 
-    /// Records the sent mail on the tracker and makes sure a copy is in the Sent folder.
-    private func finishSent(acc: Account, password pw: String, mail: TrackedMail, sent: SentMessage) async {
-        do {
-            try await TrackerClient.registerSent(base: acc.trackerURL, id: mail.id, to: mail.to, subject: mail.subject)
-        } catch {
-            errorMessage = "Sent, but the tracker did not record it: \(error.localizedDescription)"
+    // MARK: Tracker registration (with retries)
+
+    private func savePending() {
+        if let data = try? JSONEncoder().encode(pendingTrack) {
+            defaults.set(data, forKey: "MailTrack.pendingTrack")
         }
+    }
+
+    /// Sends the sent-mail record to the tracker. On failure it stays queued
+    /// and is tried again later, until the tracker answers.
+    @discardableResult
+    private func registerTrack(_ m: TrackedMail, attempts: Int = 1) async -> Bool {
+        guard let acc = account else { return false }
+        for attempt in 1...max(1, attempts) {
+            do {
+                try await TrackerClient.registerSent(base: acc.trackerURL, id: m.id, to: m.to, subject: m.subject, sentAt: m.sentAt)
+                pendingTrack.removeAll { $0.id == m.id }
+                savePending()
+                return true
+            } catch {
+                if attempt < attempts {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+        if !pendingTrack.contains(where: { $0.id == m.id }) {
+            pendingTrack.append(PendingTrack(id: m.id, to: m.to, subject: m.subject, sentAt: m.sentAt))
+            savePending()
+        }
+        return false
+    }
+
+    /// Tries the queued records once each. Stops at the first failure so a
+    /// dead network does not hold up the opens list.
+    private func flushPendingTrack() async {
+        guard let acc = account, !pendingTrack.isEmpty else { return }
+        for p in pendingTrack {
+            do {
+                try await TrackerClient.registerSent(base: acc.trackerURL, id: p.id, to: p.to, subject: p.subject, sentAt: p.sentAt)
+                pendingTrack.removeAll { $0.id == p.id }
+                savePending()
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// Saves a copy of the sent mail in the Sent folder when the server has none.
+    private func finishSent(acc: Account, password pw: String, sent: SentMessage) async {
         // Show the new mail in Sent at once. Some servers save the copy a moment later.
         await loadSent(force: true)
         // Look for this exact mail by its Message-ID. Subject and recipient are not
@@ -318,15 +372,45 @@ final class AppModel: ObservableObject {
         if !sentLoaded || Date().timeIntervalSince(sentFetchedAt) > 15 {
             await loadSent(force: true)
         }
+        if let hit = sentMatchID(m) {
+            return MailTarget(uid: hit.uid, mailbox: sentMailbox)
+        }
         if let hit = sentMatch(subject: m.subject, to: m.to, near: m.date) {
             return MailTarget(uid: hit.uid, mailbox: sentMailbox)
         }
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         await loadSent(force: true)
+        if let hit = sentMatchID(m) {
+            return MailTarget(uid: hit.uid, mailbox: sentMailbox)
+        }
         if let hit = sentMatch(subject: m.subject, to: m.to, near: m.date) {
             return MailTarget(uid: hit.uid, mailbox: sentMailbox)
         }
         return nil
+    }
+
+    /// The Sent message with the same Message-ID header (exact match).
+    private func sentMatchID(_ m: TrackedMail) -> MailSummary? {
+        guard let mid = m.messageID else { return nil }
+        let want = AppModel.normMessageID(mid)
+        guard !want.isEmpty else { return nil }
+        return sent.first { AppModel.normMessageID($0.messageID ?? "") == want }
+    }
+
+    /// The raw message this phone saved when the mail was sent. Used when the
+    /// Sent folder copy cannot be found, so a tap in Opens always opens the mail.
+    func localSentCopy(for m: TrackedMail) -> String? {
+        let url = AppModel.sentFileURL(m.id)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func sentFileURL(_ id: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("MailTrack/sent", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("\(id).eml")
     }
 
     /// Picks the Sent message with the same subject and recipient, sent near the given date.
@@ -368,8 +452,10 @@ final class AppModel: ObservableObject {
         guard let acc = account, !loadingTracked else { return }
         loadingTracked = true
         do {
-            let remote = try await TrackerClient.fetchOpens(base: acc.trackerURL)
-            merge(remote)
+            await flushPendingTrack()
+            let ids = loadLocalSent().map { $0.id }
+            let resp = try await TrackerClient.fetchOpens(base: acc.trackerURL, ids: ids)
+            merge(resp.mails, orphans: resp.orphans ?? [:])
             if !baselineDone {
                 baselineDone = true
                 defaults.set(true, forKey: "MailTrack.baselineDone")
@@ -385,17 +471,46 @@ final class AppModel: ObservableObject {
         loadingTracked = false
     }
 
-    private func merge(_ remote: [TrackedMail]) {
+    private func merge(_ remote: [TrackedMail], orphans: [String: [TrackedOpen]] = [:]) {
         var byId: [String: TrackedMail] = [:]
-        for m in remote { byId[m.id] = m }
+        for m in remote where !m.id.isEmpty { byId[m.id] = m }
         for local in loadLocalSent() {
             if let r = byId[local.id] {
-                byId[local.id] = TrackedMail(id: local.id, to: r.to, subject: r.subject, sentAt: r.sentAt, opens: r.opens)
+                byId[local.id] = TrackedMail(
+                    id: local.id,
+                    to: r.to.isEmpty ? local.to : r.to,
+                    subject: r.subject.isEmpty ? local.subject : r.subject,
+                    sentAt: r.sentAt > 0 ? r.sentAt : local.sentAt,
+                    opens: AppModel.mergeOpens(local.opens, r.opens),
+                    messageID: local.messageID
+                )
+            } else if let o = orphans[local.id], !o.isEmpty {
+                byId[local.id] = TrackedMail(
+                    id: local.id, to: local.to, subject: local.subject, sentAt: local.sentAt,
+                    opens: AppModel.mergeOpens(local.opens, o), messageID: local.messageID
+                )
             } else {
                 byId[local.id] = local
             }
         }
+        for (id, opens) in orphans where byId[id] == nil {
+            // Opens for a mail this phone does not know: keep them so they show.
+            let sorted = AppModel.mergeOpens([], opens)
+            if !sorted.isEmpty {
+                byId[id] = TrackedMail(id: id, to: "", subject: "(sent mail)", sentAt: (sorted.first?.at ?? 0), opens: sorted)
+            }
+        }
         tracked = byId.values.sorted { $0.sentAt > $1.sentAt }
+    }
+
+    /// The opens from both lists, in time order, without duplicates.
+    private static func mergeOpens(_ a: [TrackedOpen], _ b: [TrackedOpen]) -> [TrackedOpen] {
+        var seen = Set<Double>()
+        var out: [TrackedOpen] = []
+        for o in (a + b).sorted(by: { $0.at < $1.at }) where seen.insert(o.at).inserted {
+            out.append(o)
+        }
+        return out
     }
 
     private func notifyNewOpens() async {
