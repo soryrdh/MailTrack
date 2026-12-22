@@ -304,6 +304,11 @@ struct RichTextEditor: UIViewRepresentable {
         tv.allowsEditingTextAttributes = true
         tv.backgroundColor = .clear
         tv.keyboardAppearance = .default
+        // The box grows down with the text instead of scrolling inside a small
+        // window; the Write screen itself scrolls.
+        tv.isScrollEnabled = false
+        tv.alwaysBounceVertical = false
+        tv.setContentHuggingPriority(.defaultLow, for: .vertical)
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
         tv.autocapitalizationType = .sentences
         context.coordinator.onFamily = onFamily
@@ -319,6 +324,8 @@ struct RichTextEditor: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         if model.textView !== uiView { model.textView = uiView }
+        if uiView.isScrollEnabled { uiView.isScrollEnabled = false }
+        uiView.invalidateIntrinsicContentSize()
         context.coordinator.onFamily = onFamily
         context.coordinator.onSize = onSize
         context.coordinator.onBold = onBold

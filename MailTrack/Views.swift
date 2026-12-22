@@ -664,7 +664,8 @@ struct ComposeView: View {
                         onAttach: { pickFiles = true },
                         onDone: { dismissKeyboard() }
                     )
-                    .frame(minHeight: 260)
+                    .frame(minHeight: 420, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     if !attachments.isEmpty {
                         ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
