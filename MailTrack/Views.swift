@@ -345,10 +345,11 @@ struct MessageView: View {
                     Text(AppModel.timeString(b.date)).font(.caption).foregroundStyle(.secondary)
                     Divider()
                     Text(b.text).font(.body).textSelection(.enabled)
-                    if !b.attachments.isEmpty {
+                    let files = mailbox == "INBOX" ? b.attachments : model.fixedAttachments(for: b)
+                    if !files.isEmpty {
                         Divider()
-                        Text("Attachments (\(b.attachments.count))").font(.headline)
-                        AttachmentListView(attachments: b.attachments)
+                        Text("Attachments (\(files.count))").font(.headline)
+                        AttachmentListView(attachments: files)
                     }
                 } else if let e = errorText {
                     Text(e).foregroundStyle(.red)
@@ -710,13 +711,21 @@ struct ComposeView: View {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? mimeForExtension(url.pathExtension)
-                addAttachment(MailAttachment(name: url.lastPathComponent, mimeType: mime, data: data))
-            } catch {
-                alertText = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+            // Copy the file through a file coordinator first. A file from iCloud
+            // Drive or another app may not be downloaded yet; a plain read can
+            // return 0 bytes and the mail would carry an empty attachment.
+            var read: Data?
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { open in
+                read = try? Data(contentsOf: open, options: .alwaysMapped)
             }
+            guard let data = read, !data.isEmpty else {
+                let why = coordError?.localizedDescription ?? "the file is empty or not downloaded yet"
+                alertText = "Could not add \(url.lastPathComponent): \(why). Open the file once in the Files app, then pick it again."
+                continue
+            }
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? mimeForExtension(url.pathExtension)
+            addAttachment(MailAttachment(name: url.lastPathComponent, mimeType: mime, data: data))
         }
     }
 

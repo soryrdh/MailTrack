@@ -243,6 +243,7 @@ enum MIME {
         let from = decodeHeader(headers["from"] ?? "")
         let to = decodeHeader(headers["to"] ?? "")
         let date = parseDate(headers["date"] ?? "") ?? Date()
+        let messageID = headers["message-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         var plain = ""
         var html = ""
         var attachments: [MailAttachment] = []
@@ -255,7 +256,7 @@ enum MIME {
         } else {
             text = "(This message has no readable text.)"
         }
-        return MailBody(subject: subject.isEmpty ? "(no subject)" : subject, from: from, to: to, date: date, text: text, attachments: attachments)
+        return MailBody(subject: subject.isEmpty ? "(no subject)" : subject, from: from, to: to, date: date, text: text, attachments: attachments, messageID: messageID)
     }
 
     static func parseHeaderBlock(_ text: String) -> [String: String] {

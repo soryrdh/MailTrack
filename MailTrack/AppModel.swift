@@ -398,6 +398,21 @@ final class AppModel: ObservableObject {
         return sent.first { AppModel.normMessageID($0.messageID ?? "") == want }
     }
 
+    /// Attachments of a Sent mail. When the copy on the server has no files or
+    /// empty files, use the copy saved on this phone at send time (matched by
+    /// Message-ID), so the attachment can still be viewed and saved.
+    func fixedAttachments(for body: MailBody) -> [MailAttachment] {
+        let broken = body.attachments.isEmpty || body.attachments.contains { $0.data.isEmpty }
+        guard broken else { return body.attachments }
+        guard let mid = body.messageID, !mid.isEmpty else { return body.attachments }
+        let want = AppModel.normMessageID(mid)
+        guard let local = loadLocalSent().first(where: { AppModel.normMessageID($0.messageID ?? "") == want }),
+              let raw = localSentCopy(for: local) else { return body.attachments }
+        let saved = MIME.parse(Data(raw.utf8)).attachments
+        if saved.isEmpty || saved.allSatisfy({ $0.data.isEmpty }) { return body.attachments }
+        return saved
+    }
+
     /// The raw message this phone saved when the mail was sent. Used when the
     /// Sent folder copy cannot be found, so a tap in Opens always opens the mail.
     func localSentCopy(for m: TrackedMail) -> String? {

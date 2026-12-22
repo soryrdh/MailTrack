@@ -82,6 +82,8 @@ struct MailBody {
     let date: Date
     let text: String
     var attachments: [MailAttachment] = []
+    /// Message-ID header, to match a Sent mail with the copy saved on this phone.
+    var messageID: String? = nil
 }
 
 struct MailAttachment {
