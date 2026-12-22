@@ -677,12 +677,6 @@ struct ComposeView: View {
                         }
                     }
 
-                    Button {
-                        pickFiles = true
-                    } label: {
-                        Label("Add file", systemImage: "paperclip")
-                    }
-                    .font(.subheadline)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
