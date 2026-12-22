@@ -345,10 +345,16 @@ struct MessageView: View {
                     Text(AppModel.timeString(b.date)).font(.caption).foregroundStyle(.secondary)
                     Divider()
                     Text(b.text).font(.body).textSelection(.enabled)
+                    let serverBroken = b.attachments.isEmpty || b.attachments.contains { $0.data.isEmpty }
                     let files = mailbox == "INBOX" ? b.attachments : model.fixedAttachments(for: b)
                     if !files.isEmpty {
                         Divider()
                         Text("Attachments (\(files.count))").font(.headline)
+                        if mailbox != "INBOX" && serverBroken && !files.contains(where: { $0.data.isEmpty }) {
+                            Text("Saved on this phone when the mail was sent.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         AttachmentListView(attachments: files)
                     }
                 } else if let e = errorText {
@@ -898,13 +904,18 @@ struct TrackedView: View {
             } else if let raw = model.localSentCopy(for: m) {
                 // The Sent folder copy is not there: show the copy this phone saved.
                 let body = MIME.parse(Data(raw.utf8))
+                var atts = body.attachments
+                if atts.isEmpty || atts.contains(where: { $0.data.isEmpty }) {
+                    let saved = AppModel.savedSentAttachments(id: m.id)
+                    if !saved.isEmpty { atts = saved }
+                }
                 localMail = LocalSentMail(
                     id: m.id,
                     subject: body.subject,
                     to: body.to.isEmpty ? m.to : body.to,
                     date: m.date,
                     text: body.text,
-                    attachments: body.attachments
+                    attachments: atts
                 )
             } else {
                 alertText = "The sent copy of this email was not found. It was sent from an older version of the app or from another device."

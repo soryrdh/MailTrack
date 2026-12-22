@@ -1,6 +1,7 @@
 import Foundation
 import UserNotifications
 import BackgroundTasks
+import UniformTypeIdentifiers
 
 final class AppModel: ObservableObject {
     static let shared = AppModel()
@@ -399,18 +400,44 @@ final class AppModel: ObservableObject {
     }
 
     /// Attachments of a Sent mail. When the copy on the server has no files or
-    /// empty files, use the copy saved on this phone at send time (matched by
-    /// Message-ID), so the attachment can still be viewed and saved.
+    /// empty files, use the copy saved on this phone at send time, so the file
+    /// can still be viewed and saved. This does not depend on the server copy
+    /// keeping the same Message-ID.
     func fixedAttachments(for body: MailBody) -> [MailAttachment] {
         let broken = body.attachments.isEmpty || body.attachments.contains { $0.data.isEmpty }
         guard broken else { return body.attachments }
-        guard let mid = body.messageID, !mid.isEmpty else { return body.attachments }
-        let want = AppModel.normMessageID(mid)
-        guard let local = loadLocalSent().first(where: { AppModel.normMessageID($0.messageID ?? "") == want }),
-              let raw = localSentCopy(for: local) else { return body.attachments }
+        guard let local = localSentMatch(for: body) else { return body.attachments }
+        // The files saved at send time need no parsing: use them first.
+        let files = AppModel.savedSentAttachments(id: local.id)
+        if !files.isEmpty { return files }
+        // Else read the raw mail saved on the phone and parse its attachments.
+        guard let raw = localSentCopy(for: local) else { return body.attachments }
         let saved = MIME.parse(Data(raw.utf8)).attachments
         if saved.isEmpty || saved.allSatisfy({ $0.data.isEmpty }) { return body.attachments }
         return saved
+    }
+
+    /// Finds the local sent record of a Sent mail: the exact Message-ID first,
+    /// then the same subject, a recipient and a close date. The second way works
+    /// when the server saved a copy with a different or missing Message-ID.
+    private func localSentMatch(for body: MailBody) -> TrackedMail? {
+        let locals = loadLocalSent()
+        if let mid = body.messageID, !mid.isEmpty {
+            let want = AppModel.normMessageID(mid)
+            if let hit = locals.first(where: { AppModel.normMessageID($0.messageID ?? "") == want }) {
+                return hit
+            }
+        }
+        let wantSubject = AppModel.normSubject(body.subject)
+        let rcpts = AppModel.emailAddresses(body.to)
+        let close = locals.filter { item in
+            guard AppModel.normSubject(item.subject) == wantSubject else { return false }
+            guard abs(item.date.timeIntervalSince(body.date)) <= 24 * 60 * 60 else { return false }
+            if rcpts.isEmpty { return true }
+            let have = Set(AppModel.emailAddresses(item.to))
+            return rcpts.contains { have.contains($0) }
+        }
+        return close.min { abs($0.date.timeIntervalSince(body.date)) < abs($1.date.timeIntervalSince(body.date)) }
     }
 
     /// The raw message this phone saved when the mail was sent. Used when the
@@ -446,6 +473,20 @@ final class AppModel: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("MailTrack/attachments", isDirectory: true).appendingPathComponent(id, isDirectory: true)
+    }
+
+    /// The attachment files saved at send time for one sent mail.
+    static func savedSentAttachments(id: String) -> [MailAttachment] {
+        let dir = sentAttachmentsDir(id)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path), !names.isEmpty else { return [] }
+        var out: [MailAttachment] = []
+        for name in names.sorted() {
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)), !data.isEmpty else { continue }
+            let ext = (name as NSString).pathExtension
+            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+            out.append(MailAttachment(name: name, mimeType: mime, data: data))
+        }
+        return out
     }
 
     /// A file name that is safe on disk: no slashes or colons, never empty.
