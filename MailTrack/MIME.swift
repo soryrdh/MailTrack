@@ -171,6 +171,14 @@ enum MIME {
 
     static func parse(_ raw: Data) -> MailBody {
         let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        var raw = raw
+        // Some servers keep a stored mail with LF line endings only. Put CRLF back
+        // so the header block and the MIME parts split correctly.
+        if raw.range(of: sep) == nil, raw.range(of: Data([0x0A, 0x0A])) != nil {
+            let s = String(data: raw, encoding: .isoLatin1) ?? ""
+            let fixed = s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+            raw = Data(fixed.data(using: .isoLatin1) ?? Data())
+        }
         let headData: Data
         let bodyData: Data
         if let r = raw.range(of: sep) {

@@ -356,7 +356,7 @@ struct MessageView: View {
                                     Image(systemName: "paperclip")
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.name).font(.subheadline).lineLimit(2)
-                                        Text(attachmentSize(item.data.count)).font(.caption).foregroundStyle(.secondary)
+                                        Text(item.data.isEmpty ? "0 bytes (the file is empty)" : attachmentSize(item.data.count)).font(.caption).foregroundStyle(item.data.isEmpty ? Color.red : Color.secondary)
                                     }
                                     Spacer()
                                     Image(systemName: "eye")
@@ -407,10 +407,12 @@ struct MessageView: View {
             Button("OK", role: .cancel) {}
         }
         .quickLookPreview($previewURL)
-        .onDisappear {
-            if let u = previewURL {
-                previewURL = nil
-                try? FileManager.default.removeItem(at: u)
+        // Quick Look sets previewURL to nil when the user closes it. Only then
+        // delete the temp file: the view can disappear while the preview is
+        // still on screen, and a file removed at that moment shows empty.
+        .onChange(of: previewURL) { old, new in
+            if new == nil, let u = old {
+                try? FileManager.default.removeItem(at: u.deletingLastPathComponent())
             }
         }
         .task {
@@ -428,17 +430,22 @@ struct MessageView: View {
         return "\(n) bytes"
     }
 
-    /// Writes the attachment to a temp file and shows it in the Quick Look preview.
+    /// Writes the attachment to its own temp folder and shows it in the Quick Look preview.
     private func openAttachment(_ item: MailAttachment) {
         let clean = item.name
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: ":", with: "_")
         let name = clean.isEmpty ? "attachment" : clean
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtpreview-\(UUID().uuidString)", isDirectory: true)
+        let url = folder.appendingPathComponent(name)
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try item.data.write(to: url, options: .atomic)
-            if let old = previewURL, old != url { try? FileManager.default.removeItem(at: old) }
+            if let old = previewURL {
+                try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
+            }
             previewURL = url
         } catch {
             alertText = "Could not open \(item.name): \(error.localizedDescription)"

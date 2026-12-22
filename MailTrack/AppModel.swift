@@ -187,11 +187,11 @@ final class AppModel: ObservableObject {
         if mailbox == "INBOX" {
             if let i = inbox.firstIndex(where: { $0.uid == uid }) {
                 let s = inbox[i]
-                inbox[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true)
+                inbox[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true, messageID: s.messageID)
             }
         } else if let i = sent.firstIndex(where: { $0.uid == uid }) {
             let s = sent[i]
-            sent[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true)
+            sent[i] = MailSummary(uid: s.uid, from: s.from, to: s.to, subject: s.subject, date: s.date, seen: true, messageID: s.messageID)
         }
         return body
     }
