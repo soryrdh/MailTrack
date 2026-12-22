@@ -550,6 +550,7 @@ struct ComposeView: View {
     @State private var pickFiles = false
     @State private var sending = false
     @State private var alertText: String?
+    @FocusState private var toFocused: Bool
 
     private let maxTotalBytes = 20 * 1024 * 1024
 
@@ -567,6 +568,26 @@ struct ComposeView: View {
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($toFocused)
+                    // Addresses the user sent to before, filtered by what is typed.
+                    let picks = recipientSuggestions
+                    if !picks.isEmpty {
+                        ForEach(picks, id: \.self) { addr in
+                            Button {
+                                pickRecipient(addr)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .foregroundStyle(.secondary)
+                                    Text(addr)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
                 Section("Subject") {
                     TextField("Subject", text: $subject)
@@ -700,6 +721,39 @@ struct ComposeView: View {
         case "zip": return "application/zip"
         default: return "application/octet-stream"
         }
+    }
+
+    /// The part of the To field after the last comma (what the user is typing now).
+    private var toFragment: String {
+        let parts = to.split(separator: ",", omittingEmptySubsequences: false)
+        return (parts.last.map(String.init) ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Sent-to addresses that match the typed part: those that start with it first,
+    /// then those that contain it. With an empty part, show the newest ones.
+    private var recipientSuggestions: [String] {
+        guard toFocused else { return [] }
+        let frag = toFragment.lowercased()
+        let all = model.recipients
+        if frag.isEmpty {
+            return Array(all.prefix(5))
+        }
+        if all.contains(where: { $0.lowercased() == frag }) {
+            // That exact address is already typed: no list needed.
+            return []
+        }
+        let starts = all.filter { $0.lowercased().hasPrefix(frag) }
+        let rest = all.filter { !$0.lowercased().hasPrefix(frag) && $0.lowercased().contains(frag) }
+        return Array((starts + rest).prefix(6))
+    }
+
+    /// Puts the picked address in place of the typed part, ready for the next one.
+    private func pickRecipient(_ addr: String) {
+        var parts = to.split(separator: ",", omittingEmptySubsequences: false)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        if parts.isEmpty { parts = [addr] }
+        else { parts[parts.count - 1] = addr }
+        to = parts.filter { !$0.isEmpty }.joined(separator: ", ") + ", "
     }
 
     private func send() {

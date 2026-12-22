@@ -46,11 +46,23 @@ enum MIME {
         m += "Message-ID: \(mid)\r\n"
         m += "MIME-Version: 1.0\r\n"
         if attachments.isEmpty {
-            // One text/html part: no multipart boundary anywhere in the mail.
+            // Spam filters score an HTML-only mail (no text/plain part). Send a
+            // standard multipart/alternative: the same text as plain text, then
+            // the HTML with the tracking pixel. Mail clients show the HTML part.
+            let altBoundary = "mt-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            m += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n"
+            m += "\r\n"
+            m += "--\(altBoundary)\r\n"
+            m += "Content-Type: text/plain; charset=UTF-8\r\n"
+            m += "Content-Transfer-Encoding: quoted-printable\r\n"
+            m += "\r\n"
+            m += textQP + "\r\n"
+            m += "--\(altBoundary)\r\n"
             m += "Content-Type: text/html; charset=UTF-8\r\n"
             m += "Content-Transfer-Encoding: quoted-printable\r\n"
             m += "\r\n"
-            m += htmlQP
+            m += htmlQP + "\r\n"
+            m += "--\(altBoundary)--\r\n"
             return m
         }
         // Mail with an attachment is plain text only. A hidden 1x1 image (the
@@ -147,8 +159,34 @@ enum MIME {
     static func encodeHeader(_ s: String) -> String {
         let clean = s.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
         let ascii = clean.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
-        if ascii { return clean }
-        return "=?UTF-8?B?\(Data(clean.utf8).base64EncodedString())?="
+        if ascii {
+            // A header line longer than 998 characters is a spam signal. Fold long
+            // plain subjects at a space; short ones stay on one line.
+            if clean.count <= 900 { return clean }
+            var out: [String] = []
+            var line = ""
+            for word in clean.split(separator: " ", omittingEmptySubsequences: false) {
+                let w = String(word)
+                if line.isEmpty { line = w }
+                else if line.count + 1 + w.count > 78 { out.append(line); line = w }
+                else { line += " " + w }
+            }
+            out.append(line)
+            return out.joined(separator: "\r\n ")
+        }
+        // RFC 2047: each encoded word must be at most 75 characters. Split the
+        // base64 into words of 60 characters (a multiple of 4, so each word is
+        // valid base64) and fold between them. This fixes long non-ASCII subjects
+        // and display names, which some filters mark as broken headers.
+        let b64 = Data(clean.utf8).base64EncodedString()
+        var words: [String] = []
+        var i = b64.startIndex
+        while i < b64.endIndex {
+            let j = b64.index(i, offsetBy: 60, limitedBy: b64.endIndex) ?? b64.endIndex
+            words.append("=?UTF-8?B?\(b64[i..<j])?=")
+            i = j
+        }
+        return words.joined(separator: "\r\n ")
     }
 
     static func escapeHTML(_ s: String) -> String {

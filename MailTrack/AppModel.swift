@@ -16,6 +16,8 @@ final class AppModel: ObservableObject {
     @Published var loadingSent = false
     @Published var sentLoaded = false
     @Published var sentMailbox = "Sent"
+    /// Addresses the user has sent to before, newest first. Used for the To suggestions.
+    @Published var recipients: [String] = []
     @Published var errorMessage: String?
     @Published var signInLog: [SignInEntry] = []
     @Published var pushTopic: String = ""
@@ -39,6 +41,7 @@ final class AppModel: ObservableObject {
         }
         pushTopic = defaults.string(forKey: "MailTrack.pushTopic") ?? ""
         baselineDone = defaults.bool(forKey: "MailTrack.baselineDone")
+        recipients = defaults.stringArray(forKey: "MailTrack.recipients") ?? []
         tracked = loadLocalSent().sorted { $0.sentAt > $1.sentAt }
         signInLog = SignInLog.load()
     }
@@ -208,6 +211,9 @@ final class AppModel: ObservableObject {
             sent = result.mails
             sentFetchedAt = Date()
             sentLoaded = true
+            // Remember every address in the Sent folder, so the To suggestions
+            // also know mails sent before this record existed.
+            recordRecipients(result.mails.reversed().flatMap { AppModel.emailAddresses($0.to) })
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -257,6 +263,7 @@ final class AppModel: ObservableObject {
             opens: []
         )
         addLocalSent(mail)
+        recordRecipients(recipients)
         // The mail is sent. The tracker call and the Sent folder sync run in the
         // background so the Write screen says Sent at once.
         Task { await self.finishSent(acc: acc, password: pw, mail: mail, sent: sent) }
@@ -413,6 +420,22 @@ final class AppModel: ObservableObject {
                 try? await center.add(request)
                 defaults.set(m.opens.count, forKey: key)
             }
+        }
+    }
+
+    /// Adds addresses to the sent-to record (newest first, no duplicates, at most 300).
+    func recordRecipients(_ addresses: [String]) {
+        var list = recipients
+        for raw in addresses {
+            let addr = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if addr.isEmpty || !addr.contains("@") { continue }
+            list.removeAll { $0.lowercased() == addr.lowercased() }
+            list.insert(addr, at: 0)
+        }
+        if list.count > 300 { list = Array(list.prefix(300)) }
+        if list != recipients {
+            recipients = list
+            defaults.set(list, forKey: "MailTrack.recipients")
         }
     }
 
