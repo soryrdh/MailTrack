@@ -76,9 +76,13 @@ final class RichTextModel: ObservableObject {
     weak var textView: UITextView?
     let initialText: NSAttributedString
 
+    /// The text colour is written into the attributes: a UITextView shows
+    /// attributed text without a colour as black, which is invisible in dark mode.
+    static let textColor = UIColor.label
+
     init(text: String) {
         let f = MailFont.system.uiFont(size: 15, bold: false, italic: false)
-        initialText = NSAttributedString(string: text, attributes: [.font: f])
+        initialText = NSAttributedString(string: text, attributes: [.font: f, .foregroundColor: RichTextModel.textColor])
     }
 
     var plainText: String {
@@ -99,8 +103,8 @@ final class RichTextModel: ObservableObject {
         bold = false
         italic = false
         guard let tv = textView else { return }
-        tv.typingAttributes = [.font: f]
-        tv.attributedText = NSAttributedString(string: "", attributes: [.font: f])
+        tv.typingAttributes = [.font: f, .foregroundColor: RichTextModel.textColor]
+        tv.attributedText = NSAttributedString(string: "", attributes: [.font: f, .foregroundColor: RichTextModel.textColor])
         tv.selectedRange = NSRange(location: 0, length: 0)
     }
 
@@ -216,13 +220,15 @@ struct RichTextEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let tv = UITextView()
         tv.delegate = context.coordinator
+        tv.textColor = RichTextModel.textColor
         tv.attributedText = model.initialText
         let f = MailFont.system.uiFont(size: 15, bold: false, italic: false)
-        tv.typingAttributes = [.font: f]
+        tv.typingAttributes = [.font: f, .foregroundColor: RichTextModel.textColor]
         tv.isEditable = true
         tv.isSelectable = true
         tv.allowsEditingTextAttributes = true
         tv.backgroundColor = .clear
+        tv.keyboardAppearance = .default
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
         tv.autocapitalizationType = .sentences
         model.textView = tv
