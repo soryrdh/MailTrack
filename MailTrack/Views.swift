@@ -310,7 +310,6 @@ struct MessageView: View {
     @State private var alertText: String?
     @State private var showReply = false
     @State private var deleting = false
-    @State private var previewURL: URL?
 
     private var senderAddress: String {
         let from = loaded?.from ?? ""
@@ -349,24 +348,7 @@ struct MessageView: View {
                     if !b.attachments.isEmpty {
                         Divider()
                         Text("Attachments (\(b.attachments.count))").font(.headline)
-                        ForEach(Array(b.attachments.enumerated()), id: \.offset) { _, item in
-                            Button {
-                                openAttachment(item)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "paperclip")
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.name).font(.subheadline).lineLimit(2)
-                                        Text(item.data.isEmpty ? "0 bytes (the file is empty)" : attachmentSize(item.data.count)).font(.caption).foregroundStyle(item.data.isEmpty ? Color.red : Color.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "eye")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        AttachmentListView(attachments: b.attachments)
                     }
                 } else if let e = errorText {
                     Text(e).foregroundStyle(.red)
@@ -407,49 +389,12 @@ struct MessageView: View {
         .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
             Button("OK", role: .cancel) {}
         }
-        .quickLookPreview($previewURL)
-        // Quick Look sets previewURL to nil when the user closes it. Only then
-        // delete the temp file: the view can disappear while the preview is
-        // still on screen, and a file removed at that moment shows empty.
-        .onChange(of: previewURL) { old, new in
-            if new == nil, let u = old {
-                try? FileManager.default.removeItem(at: u.deletingLastPathComponent())
-            }
-        }
         .task {
             do {
                 loaded = try await model.message(uid: uid, mailbox: mailbox)
             } catch {
                 errorText = error.localizedDescription
             }
-        }
-    }
-
-    private func attachmentSize(_ n: Int) -> String {
-        if n >= 1_000_000 { return String(format: "%.1f MB", Double(n) / 1_000_000) }
-        if n >= 1_000 { return "\(n / 1_000) KB" }
-        return "\(n) bytes"
-    }
-
-    /// Writes the attachment to its own temp folder and shows it in the Quick Look preview.
-    private func openAttachment(_ item: MailAttachment) {
-        let clean = item.name
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-        let name = clean.isEmpty ? "attachment" : clean
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mtpreview-\(UUID().uuidString)", isDirectory: true)
-        let url = folder.appendingPathComponent(name)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try item.data.write(to: url, options: .atomic)
-            if let old = previewURL {
-                try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
-            }
-            previewURL = url
-        } catch {
-            alertText = "Could not open \(item.name): \(error.localizedDescription)"
         }
     }
 
@@ -569,6 +514,7 @@ struct ComposeView: View {
 
     var body: some View {
         NavigationStack {
+            GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     // Top bar: X on the left, blue send button with an up arrow on the right.
@@ -664,7 +610,7 @@ struct ComposeView: View {
                         onAttach: { pickFiles = true },
                         onDone: { dismissKeyboard() }
                     )
-                    .frame(minHeight: 420, alignment: .topLeading)
+                    .frame(minHeight: editorHeight(geo.size.height), alignment: .topLeading)
 
                     if !attachments.isEmpty {
                         ForEach(Array(attachments.enumerated()), id: \.offset) { index, item in
@@ -692,6 +638,7 @@ struct ComposeView: View {
             }
             .scrollDismissesKeyboard(.immediately)
             .toolbar(.hidden, for: .navigationBar)
+            }
             // Bar above the keyboard for the To and Subject fields. The message
             // body has its own bar with all the font controls and the paperclip.
             .toolbar {
@@ -717,6 +664,13 @@ struct ComposeView: View {
                 Button("OK", role: .cancel) {}
             }
         }
+    }
+
+    /// Height of the message box: it runs from under the To/From lines down to
+    /// the tab bar, and moves up to sit just above the keyboard bar when the
+    /// keyboard is open (the screen height shrinks by the keyboard then).
+    private func editorHeight(_ available: CGFloat) -> CGFloat {
+        max(120, available - 230)
     }
 
     /// Send is allowed when there is at least one recipient and no send is running.
@@ -976,9 +930,7 @@ struct LocalSentView: View {
                     if !mail.attachments.isEmpty {
                         Divider()
                         Text("Attachments (\(mail.attachments.count))").font(.headline)
-                        ForEach(Array(mail.attachments.enumerated()), id: \.offset) { _, item in
-                            Label(item.name, systemImage: "paperclip").font(.subheadline)
-                        }
+                        AttachmentListView(attachments: mail.attachments)
                     }
                 }
                 .padding()
@@ -1111,5 +1063,128 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+}
+
+// MARK: - Attachments (view with Quick Look, save or share)
+
+/// A file picked for the share sheet (Save to Files, AirDrop, Mail, ...).
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// The system share sheet: saves the file to Files (download), AirDrop, and so on.
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// Rows for the attachments of a mail: tap the row (or the eye) to view the file
+/// in Quick Look, tap the share icon to save it to Files or send it on.
+struct AttachmentListView: View {
+    let attachments: [MailAttachment]
+    @State private var previewURL: URL?
+    @State private var shareItem: ShareItem?
+    @State private var shareFolder: URL?
+    @State private var alertText: String?
+
+    var body: some View {
+        ForEach(Array(attachments.enumerated()), id: \.offset) { _, item in
+            HStack(spacing: 8) {
+                Button {
+                    openAttachment(item)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paperclip")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).font(.subheadline).lineLimit(2)
+                            Text(item.data.isEmpty ? "0 bytes (the file is empty)" : attachmentSize(item.data.count))
+                                .font(.caption)
+                                .foregroundStyle(item.data.isEmpty ? Color.red : Color.secondary)
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    shareAttachment(item)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Save or share \(item.name)")
+                Image(systemName: "eye")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .quickLookPreview($previewURL)
+        .sheet(item: $shareItem, onDismiss: {
+            if let folder = shareFolder {
+                try? FileManager.default.removeItem(at: folder)
+            }
+            shareFolder = nil
+        }) { item in
+            ActivityView(items: [item.url])
+        }
+        .alert(alertText ?? "", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
+        // Quick Look sets previewURL to nil when the user closes it. Only then
+        // delete the temp file: the view can disappear while the preview is
+        // still on screen, and a file removed at that moment shows empty.
+        .onChange(of: previewURL) { old, new in
+            if new == nil, let u = old {
+                try? FileManager.default.removeItem(at: u.deletingLastPathComponent())
+            }
+        }
+    }
+
+    private func attachmentSize(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1f MB", Double(n) / 1_000_000) }
+        if n >= 1_000 { return "\(n / 1_000) KB" }
+        return "\(n) bytes"
+    }
+
+    /// Writes the attachment to its own temp folder so Quick Look and the share
+    /// sheet get a real file on disk.
+    private func tempFile(for item: MailAttachment) -> URL? {
+        let name = AppModel.safeFileName(item.name, fallback: "attachment")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtpreview-\(UUID().uuidString)", isDirectory: true)
+        let url = folder.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try item.data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            alertText = "Could not open \(item.name): \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private func openAttachment(_ item: MailAttachment) {
+        guard let url = tempFile(for: item) else { return }
+        if let old = previewURL {
+            try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
+        }
+        previewURL = url
+    }
+
+    private func shareAttachment(_ item: MailAttachment) {
+        guard let url = tempFile(for: item) else { return }
+        if let old = shareFolder {
+            try? FileManager.default.removeItem(at: old)
+        }
+        shareFolder = url.deletingLastPathComponent()
+        shareItem = ShareItem(url: url)
     }
 }

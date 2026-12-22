@@ -264,6 +264,7 @@ final class AppModel: ObservableObject {
         if let data = sent.text.data(using: .utf8) {
             try? data.write(to: AppModel.sentFileURL(id), options: .atomic)
         }
+        AppModel.saveSentAttachments(id: id, attachments: attachments)
         let mail = TrackedMail(
             id: id,
             to: recipients.joined(separator: ", "),
@@ -411,6 +412,35 @@ final class AppModel: ObservableObject {
         let dir = base.appendingPathComponent("MailTrack/sent", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("\(id).eml")
+    }
+
+    /// Saves every attachment of a sent mail in the app's own folder, so it can
+    /// be viewed or saved from the Sent folder and the Opens list even when the
+    /// server copy is late or has no files.
+    static func saveSentAttachments(id: String, attachments: [MailAttachment]) {
+        guard !attachments.isEmpty else { return }
+        let dir = sentAttachmentsDir(id)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (i, a) in attachments.enumerated() {
+            let name = safeFileName(a.name, fallback: "attachment-\(i + 1)")
+            try? a.data.write(to: dir.appendingPathComponent(name), options: .atomic)
+        }
+    }
+
+    static func sentAttachmentsDir(_ id: String) -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("MailTrack/attachments", isDirectory: true).appendingPathComponent(id, isDirectory: true)
+    }
+
+    /// A file name that is safe on disk: no slashes or colons, never empty.
+    static func safeFileName(_ raw: String, fallback: String) -> String {
+        let clean = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? fallback : clean
     }
 
     /// Picks the Sent message with the same subject and recipient, sent near the given date.
